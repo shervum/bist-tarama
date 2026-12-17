@@ -3076,12 +3076,20 @@ def build_full_html(
       background: var(--surface-2); border: 1px solid var(--border); padding: 6px 12px; border-radius: 999px;
       transition: all .15s ease;
     }}
-    .nav a.nav-gold {{ border-color: rgba(245,158,11,.35); color: #fbbf24; background: rgba(245,158,11,.06); }}
-    .nav a.nav-ai {{ border-color: rgba(34,211,238,.38); color: #22d3ee; background: rgba(34,211,238,.06); }}
-    .nav a.nav-excel {{ border-color: rgba(16,185,129,.38); color: #34d399; background: rgba(16,185,129,.07); }}
+    .nav a.nav-ai {{ border-color: rgba(34,211,238,.42); color: #22d3ee; background: rgba(34,211,238,.07); }}
+    .nav a.nav-gold {{ border-color: rgba(245,158,11,.42); color: #fbbf24; background: rgba(245,158,11,.07); }}
+    .nav a.nav-orange {{ border-color: rgba(249,115,22,.42); color: #fb923c; background: rgba(249,115,22,.07); }}
+    .nav a.nav-blue {{ border-color: rgba(56,189,248,.42); color: #38bdf8; background: rgba(56,189,248,.07); }}
+    .nav a.nav-green {{ border-color: rgba(16,185,129,.42); color: #34d399; background: rgba(16,185,129,.07); }}
+    .nav a.nav-purple {{ border-color: rgba(168,85,247,.42); color: #c084fc; background: rgba(168,85,247,.07); }}
+    .nav a.nav-excel {{ border-color: rgba(16,185,129,.42); color: #34d399; background: rgba(16,185,129,.08); }}
     .nav a:hover {{ background: #fafafa; color: #050507; border-color: #fafafa; }}
-    .nav a.nav-gold:hover {{ background: #f59e0b; color: #050507; border-color: #f59e0b; }}
     .nav a.nav-ai:hover {{ background: #22d3ee; color: #050507; border-color: #22d3ee; }}
+    .nav a.nav-gold:hover {{ background: #f59e0b; color: #050507; border-color: #f59e0b; }}
+    .nav a.nav-orange:hover {{ background: #f97316; color: #050507; border-color: #f97316; }}
+    .nav a.nav-blue:hover {{ background: #38bdf8; color: #050507; border-color: #38bdf8; }}
+    .nav a.nav-green:hover {{ background: #10b981; color: #041d12; border-color: #10b981; }}
+    .nav a.nav-purple:hover {{ background: #a855f7; color: #050507; border-color: #a855f7; }}
     .nav a.nav-excel:hover {{ background: #10b981; color: #041d12; border-color: #10b981; }}
     .live-pill {{ font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; letter-spacing: 0.03em; }}
     .live-on {{ background: rgba(16,185,129,.14); color: #34d399; border: 1px solid rgba(16,185,129,.35); }}
@@ -3090,18 +3098,45 @@ def build_full_html(
     .xu-pos {{ background: rgba(16,185,129,.14); color: #34d399; border: 1px solid rgba(16,185,129,.38); }}
     .xu-neg {{ background: rgba(244,63,94,.14); color: #fb7185; border: 1px solid rgba(244,63,94,.38); }}
     .xu-flat {{ background: rgba(255,255,255,.06); color: #d4d4d8; border: 1px solid var(--border); }}
-    .container {{ max-width: 1340px; margin: 0 auto; padding: 20px 16px 56px 16px; display: flex; flex-direction: column; gap: 18px; }}
+    .container {{ max-width: 1340px; margin: 0 auto; padding: 20px 16px 64px 16px; display: flex; flex-direction: column; gap: 22px; }}
     .warn {{ background: rgba(245,158,11,.09); border: 1px solid rgba(245,158,11,.35); color: #fbbf24; padding: 10px 14px; border-radius: 12px; font-size: 13px; }}
+    .sec-div {{
+      display: flex; align-items: center; gap: 12px; margin: 12px 0 -8px 0;
+      font-size: 11px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase;
+    }}
+    .sec-div::before, .sec-div::after {{ content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, transparent, currentColor, transparent); opacity: 0.35; }}
+    .sec-div span {{ padding: 3px 12px; border-radius: 999px; border: 1px solid currentColor; background: rgba(10,10,13,.95); }}
     .panel {{
       background: var(--surface);
-      border: 1px solid var(--border); border-radius: 16px; padding: 20px 22px;
-      box-shadow: 0 16px 40px rgba(0,0,0,.55);
-      scroll-margin-top: 78px;
+      border: 1px solid var(--border); border-top-width: 3px; border-radius: 16px; padding: 0 22px 20px 22px;
+      box-shadow: 0 18px 44px rgba(0,0,0,.6);
+      scroll-margin-top: 84px;
+      overflow: hidden;
     }}
-    .panel-gold {{ border-color: rgba(245,158,11,.28); background: linear-gradient(180deg, rgba(245,158,11,.045) 0%, var(--surface) 45%); }}
-    .panel-ai {{ border-color: rgba(34,211,238,.28); background: linear-gradient(180deg, rgba(34,211,238,.045) 0%, var(--surface) 38%); }}
-    .phdr {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }}
-    .ptitle {{ font-size: 16.5px; font-weight: 800; letter-spacing: -0.015em; color: #ffffff; }}
+    .phdr {{
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+      margin: 0 -22px 16px -22px; padding: 15px 22px;
+      border-bottom: 1px solid var(--border);
+    }}
+    .ptitle {{ font-size: 17px; font-weight: 800; letter-spacing: -0.015em; color: #ffffff; }}
+    .panel-ai {{ border-color: rgba(34,211,238,.26); border-top-color: #22d3ee; }}
+    .panel-ai .phdr {{ background: linear-gradient(90deg, rgba(34,211,238,.13) 0%, rgba(10,10,13,.4) 65%); border-bottom-color: rgba(34,211,238,.22); }}
+    .panel-ai .ptitle {{ color: #22d3ee; }}
+    .panel-gold {{ border-color: rgba(245,158,11,.26); border-top-color: #f59e0b; }}
+    .panel-gold .phdr {{ background: linear-gradient(90deg, rgba(245,158,11,.13) 0%, rgba(10,10,13,.4) 65%); border-bottom-color: rgba(245,158,11,.22); }}
+    .panel-gold .ptitle {{ color: #fbbf24; }}
+    .panel-orange {{ border-color: rgba(249,115,22,.26); border-top-color: #f97316; }}
+    .panel-orange .phdr {{ background: linear-gradient(90deg, rgba(249,115,22,.13) 0%, rgba(10,10,13,.4) 65%); border-bottom-color: rgba(249,115,22,.22); }}
+    .panel-orange .ptitle {{ color: #fb923c; }}
+    .panel-blue {{ border-color: rgba(56,189,248,.26); border-top-color: #38bdf8; }}
+    .panel-blue .phdr {{ background: linear-gradient(90deg, rgba(56,189,248,.13) 0%, rgba(10,10,13,.4) 65%); border-bottom-color: rgba(56,189,248,.22); }}
+    .panel-blue .ptitle {{ color: #38bdf8; }}
+    .panel-green {{ border-color: rgba(16,185,129,.26); border-top-color: #10b981; }}
+    .panel-green .phdr {{ background: linear-gradient(90deg, rgba(16,185,129,.13) 0%, rgba(10,10,13,.4) 65%); border-bottom-color: rgba(16,185,129,.22); }}
+    .panel-green .ptitle {{ color: #34d399; }}
+    .panel-purple {{ border-color: rgba(168,85,247,.28); border-top-color: #a855f7; }}
+    .panel-purple .phdr {{ background: linear-gradient(90deg, rgba(168,85,247,.14) 0%, rgba(10,10,13,.4) 65%); border-bottom-color: rgba(168,85,247,.24); }}
+    .panel-purple .ptitle {{ color: #c084fc; }}
     .pmeta {{ font-size: 12px; color: var(--text-2); }}
     .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 10px; margin-bottom: 16px; }}
     .kpi {{ background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 11px 14px; }}
@@ -3279,10 +3314,10 @@ def build_full_html(
       <div class="nav">
         <a href="#top5" class="nav-ai">🧠 FatherPro Top 5 ({top5_n})</a>
         <a href="#ortak" class="nav-gold">⭐ Ortak ({ortak_n})</a>
-        <a href="#dusen">📊 Düşen Kırılımı ({dk_toplam_hits})</a>
-        <a href="#ana">🚀 Dip &amp; EMA ({ana_n})</a>
-        <a href="#td">🎯 TD Sequential ({len(td_sonuclar)})</a>
-        <a href="#karma">🧪 Karma Tarama ({ek_n})</a>
+        <a href="#dusen" class="nav-orange">📊 Düşen Kırılımı ({dk_toplam_hits})</a>
+        <a href="#ana" class="nav-blue">🚀 Dip &amp; EMA ({ana_n})</a>
+        <a href="#td" class="nav-green">🎯 TD Sequential ({len(td_sonuclar)})</a>
+        <a href="#karma" class="nav-purple">🧪 Karma Tarama ({ek_n})</a>
         <a href="{GSHEET_WEB_URL}" target="_blank" rel="noopener noreferrer" class="nav-excel">📗 Excel ↗</a>
       </div>
     </div>
@@ -3319,9 +3354,10 @@ def build_full_html(
     {delta_html}
 
     <!-- 0A) EN ÜSTTE: FATHERPRO TOP 5 · PRO v4 SENTEZ & VETO MOTORU -->
+    <div class="sec-div" style="color:#22d3ee;"><span>01 · FATHERPRO TOP 5</span></div>
     <section class="panel panel-ai" id="top5">
       <div class="phdr">
-        <div class="ptitle" style="color:var(--cyan);">🧠 FATHERPRO TOP 5 · PRO v4 SENTEZ (VETO KİLİTLİ)</div>
+        <div class="ptitle">🧠 FATHERPRO TOP 5 · PRO v4 SENTEZ (VETO KİLİTLİ)</div>
         <div class="pmeta">Trend (18) · Giriş/Tazelik/VCP (22) · Supertrend (12) · Momentum (12) · ADX/R:R (12) · Akıllı Hacim (12) · RS (12) · Veto: <b>Likidite {veto_ozet['likidite']} · Gitmiş/Uzak {veto_ozet['uzaklik']} · Direnç {veto_ozet['direnc']} · Tavan {veto_ozet['tavan']} · Endeks {veto_ozet['endeks']}</b></div>
       </div>
       <div class="t5-grid">{top5_cards_html}</div>
@@ -3329,16 +3365,18 @@ def build_full_html(
     </section>
 
     <!-- 0B) ORTAK ÇIKANLAR (TÜM TARAMALARIN KESİŞİMİ) -->
+    <div class="sec-div" style="color:#f59e0b;"><span>02 · ORTAK ÇIKANLAR</span></div>
     <section class="panel panel-gold" id="ortak">
       <div class="phdr">
-        <div class="ptitle" style="color:#fbbf24;">⭐ ORTAK ÇIKANLAR (TÜM TARAMALARIN KESİŞİMİ)</div>
+        <div class="ptitle">⭐ ORTAK ÇIKANLAR (TÜM TARAMALARIN KESİŞİMİ)</div>
         <div class="pmeta">En az 2 farklı tarama grubunda birden sinyal veren hisseler · 3+ Grup: <b>{ortak_3plus}</b> · 1A &gt;%{MAKS_AYLIK_GETIRI_YUZDE:g} Elenen: <b>{elenen_aylik_30}</b></div>
       </div>
       {ortak_tablo}
     </section>
 
     <!-- 1) DÜŞEN KIRILIMI -->
-    <section class="panel" id="dusen">
+    <div class="sec-div" style="color:#f97316;"><span>03 · DÜŞEN KIRILIMI</span></div>
+    <section class="panel panel-orange" id="dusen">
       <div class="phdr">
         <div class="ptitle">📊 BIST DÜŞEN KIRILIMI TARAMA PANELİ</div>
         <div class="pmeta">Retest: {"Açık" if INCLUDE_RETEST else "Kapalı"} · ADJ: {"Açık" if USE_DIV_ADJ else "Kapalı"} · Maks. Uzaklık: ±{MAX_DIST}%</div>
@@ -3353,7 +3391,8 @@ def build_full_html(
     </section>
 
     <!-- 2) ANA TARAMA: DİP TARAMA + EMA SIKIŞMA -->
-    <section class="panel" id="ana">
+    <div class="sec-div" style="color:#38bdf8;"><span>04 · DİP TARAMA &amp; EMA SIKIŞMA</span></div>
+    <section class="panel panel-blue" id="ana">
       <div class="phdr">
         <div class="ptitle">🚀 ANA TARAMA: DİP TARAMA &amp; EMA SIKIŞMA (4 SAAT)</div>
         <div class="pmeta">Taranan: {toplam_hisse} Hisse · Süre: {gecen_sure:.1f} sn · XU100 (20B): {xu100_20b:+.1f}%</div>
@@ -3369,7 +3408,8 @@ def build_full_html(
     </section>
 
     <!-- 3) TD SEQUENTIAL -->
-    <section class="panel" id="td">
+    <div class="sec-div" style="color:#10b981;"><span>05 · TD SEQUENTIAL</span></div>
+    <section class="panel panel-green" id="td">
       <div class="phdr">
         <div class="ptitle">🎯 TD SEQUENTIAL BIST TARAMA SONUÇLARI</div>
         <div class="pmeta">Kriter: T-AL &amp; 9-13-9 İdeal Alış · Recycle: {"Açık" if USE_RECYCLE else "Kapalı"} · Tamamlanan Günlük: {tamamlanan_gun}</div>
@@ -3392,7 +3432,8 @@ def build_full_html(
     </section>
 
     <!-- 4) KARMA TARAMA -->
-    <section class="panel" id="karma">
+    <div class="sec-div" style="color:#a855f7;"><span>06 · KARMA TARAMA</span></div>
+    <section class="panel panel-purple" id="karma">
       <div class="phdr">
         <div class="ptitle">🧪 KARMA TARAMA (4S + GÜNLÜK)</div>
         <div class="pmeta">Günlük VCP · 1G Üçlü Uyanış (Haftalık T3 + E34/T3/ST) · Pullback · Squeeze · Lider RS · Akıllı Dip (1A ≤%30 Filtreli)</div>

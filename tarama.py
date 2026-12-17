@@ -3201,12 +3201,12 @@ def build_full_html(
         <span style="font-size:12px;font-weight:500;color:#94a3b8;">🕒 {tr_time} (30 dk otomatik)</span>
       </div>
       <div class="nav">
+        <a href="#top5" class="nav-ai">🧠 FatherPro Top 5 ({top5_n})</a>
         <a href="#ortak" class="nav-gold">⭐ Ortak ({ortak_n})</a>
         <a href="#dusen">📊 Düşen Kırılımı ({dk_toplam_hits})</a>
         <a href="#ana">🚀 Dip &amp; EMA ({ana_n})</a>
         <a href="#td">🎯 TD Sequential ({len(td_sonuclar)})</a>
         <a href="#karma">🧪 Karma Tarama ({ek_n})</a>
-        <a href="#top5" class="nav-ai">🧠 Top 5 ({top5_n})</a>
         <a href="{GSHEET_WEB_URL}" target="_blank" rel="noopener noreferrer" class="nav-excel">📗 Excel ↗</a>
       </div>
     </div>
@@ -3242,7 +3242,17 @@ def build_full_html(
 
     {delta_html}
 
-    <!-- 0) ORTAK ÇIKANLAR (TÜM TARAMALARIN KESİŞİMİ) -->
+    <!-- 0A) EN ÜSTTE: FATHERPRO TOP 5 · PRO v4 SENTEZ & VETO MOTORU -->
+    <section class="panel panel-ai" id="top5">
+      <div class="phdr">
+        <div class="ptitle" style="color:var(--cyan);">🧠 FATHERPRO TOP 5 · PRO v4 SENTEZ (VETO KİLİTLİ)</div>
+        <div class="pmeta">Trend (18) · Giriş/Tazelik/VCP (22) · Supertrend (12) · Momentum (12) · ADX/R:R (12) · Akıllı Hacim (12) · RS (12) · Veto: <b>Likidite {veto_ozet['likidite']} · Gitmiş/Uzak {veto_ozet['uzaklik']} · Direnç {veto_ozet['direnc']} · Tavan {veto_ozet['tavan']} · Endeks {veto_ozet['endeks']}</b></div>
+      </div>
+      <div class="t5-grid">{top5_cards_html}</div>
+      {veto_drawer_html}
+    </section>
+
+    <!-- 0B) ORTAK ÇIKANLAR (TÜM TARAMALARIN KESİŞİMİ) -->
     <section class="panel panel-gold" id="ortak">
       <div class="phdr">
         <div class="ptitle" style="color:#fbbf24;">⭐ ORTAK ÇIKANLAR (TÜM TARAMALARIN KESİŞİMİ)</div>
@@ -3322,16 +3332,6 @@ def build_full_html(
         <div class="kpi kpi-gold"><div class="kl" style="color:#fcd34d;">🔥 Çoklu 2+</div><div class="kv" style="color:#fcd34d;">{coklu_n}</div></div>
       </div>
       {ek_tablo}
-    </section>
-
-    <!-- 5) EN ALTTA: PRO v4 MTF AKILLI TOP 5 SKORLAMA & VETO MOTORU -->
-    <section class="panel panel-ai" id="top5">
-      <div class="phdr">
-        <div class="ptitle" style="color:var(--cyan);">🧠 EN MANTIKLI TOP 5 · PRO v4 SENTEZ (VETO KİLİTLİ)</div>
-        <div class="pmeta">Trend (18) · Giriş/Tazelik/VCP (22) · Supertrend (12) · Momentum (12) · ADX/R:R (12) · Akıllı Hacim (12) · RS (12) · Veto: <b>Likidite {veto_ozet['likidite']} · Gitmiş/Uzak {veto_ozet['uzaklik']} · Direnç {veto_ozet['direnc']} · Tavan {veto_ozet['tavan']} · Endeks {veto_ozet['endeks']}</b></div>
-      </div>
-      <div class="t5-grid">{top5_cards_html}</div>
-      {veto_drawer_html}
     </section>
 
     <!-- 6) GOOGLE E-TABLO PERFORMANS TAKİP BUTONU -->

@@ -2428,7 +2428,7 @@ def build_full_html(
             <span class="dk-badge" style="background:{color}22;color:{color};">{len(items_sorted)} Hisse</span>
           </div>
           <div class="dk-twrap">
-            <table class="tbl dk-tbl"><thead><tr><th>HİSSE</th><th class="num">15DK / İLK</th><th class="num">UZAK %</th></tr></thead><tbody>{rhtml}</tbody></table>
+            <table class="tbl dk-tbl"><thead><tr><th>HİSSE</th><th class="num">15DK / İLK</th><th class="num">UZAKLIK</th></tr></thead><tbody>{rhtml}</tbody></table>
           </div>
         </div>"""
 
@@ -2758,12 +2758,13 @@ def build_full_html(
     .multi-grid {{ display: flex; flex-wrap: wrap; gap: 8px; }}
     .multi-chip {{ background: #07070a; border: 1px solid var(--border); border-radius: 8px; padding: 5px 10px; font-size: 12px; }}
     .multi-tfs {{ color: var(--muted); font-size: 11px; margin-left: 4px; }}
-    .dk-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }}
+    .dk-grid {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }}
+    @media (max-width: 820px) {{ .dk-grid {{ grid-template-columns: 1fr; }} }}
     .dk-card {{ background: #070709; border: 1px solid var(--border); border-radius: 13px; overflow: hidden; }}
     .dk-twrap {{ overflow-x: auto; }}
-    .dk-tbl {{ font-size: 12px; }}
-    .dk-tbl thead th {{ padding: 9px 9px; font-size: 10px; }}
-    .dk-tbl tbody td {{ padding: 8px 9px; }}
+    .dk-tbl {{ font-size: 12.5px; }}
+    .dk-tbl thead th {{ padding: 9px 12px; font-size: 10.5px; }}
+    .dk-tbl tbody td {{ padding: 9px 12px; }}
     .dk-chdr {{ display: flex; justify-content: space-between; align-items: center; padding: 10px 13px; background: var(--surface-2); font-size: 12px; font-weight: 700; letter-spacing: 0.03em; }}
     .dk-badge {{ font-family: "JetBrains Mono", monospace; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }}
     .dist-pos {{ color: #34d399; font-weight: 700; }}
@@ -2841,14 +2842,15 @@ def build_full_html(
     .sec-tag {{ display: inline-block; font-size: 10px; color: var(--text-2); background: rgba(255,255,255,.05); border: 1px solid var(--border); padding: 1px 6px; border-radius: 5px; margin-left: 4px; vertical-align: middle; }}
     .badge-new {{ display: inline-block; font-size: 9.5px; font-weight: 800; color: #052e16; background: #34d399; padding: 1px 6px; border-radius: 5px; margin-left: 4px; vertical-align: middle; letter-spacing: .03em; }}
     .sr-strip {{
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
       gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
     }}
     .t5-sr {{ margin-top: 0; margin-bottom: 10px; padding-top: 0; border-top: none; }}
     .sr-pill {{
       background: #070709; border: 1px solid var(--border); border-radius: 9px;
-      padding: 6px 10px; font-size: 12px; color: #fafafa;
+      padding: 6px 10px; font-size: 11.5px; color: #fafafa;
       font-family: "JetBrains Mono", monospace; white-space: nowrap;
+      display: flex; align-items: center; gap: 5px; overflow: hidden;
     }}
     .sr-sup {{ border-color: rgba(16,185,129,.26); background: rgba(16,185,129,.05); }}
     .sr-res {{ border-color: rgba(244,63,94,.26); background: rgba(244,63,94,.05); }}

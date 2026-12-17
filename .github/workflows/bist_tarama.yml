@@ -1,0 +1,54 @@
+name: BIST 30 Dakikalık Otomatik Tarama
+
+on:
+  schedule:
+    # Pazartesi-Cuma, 10:05 - 17:35 TRT arasi her 30 dakikada bir (07:05 - 14:35 UTC)
+    - cron: '5,35 7-14 * * 1-5'
+    # Pazartesi-Cuma, 18:15 TRT karanlik oda sonrasi kapanis taramasi (15:15 UTC)
+    - cron: '15 15 * * 1-5'
+  # Istediginiz zaman GitHub Actions sekmesinden tek tikla manuel calistirmak icin
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  tara-ve-yayinla:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Kütüphaneleri yükle
+        run: pip install -r requirements.txt
+
+      - name: BIST Tüm Taramaları Çalıştır
+        run: python tarama.py
+
+      - name: GitHub Pages yapılandır
+        uses: actions/configure-pages@v5
+
+      - name: Web panelini paketle
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: '_site'
+
+      - name: Canlı web sayfasını yayınla
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1149,6 +1149,156 @@ def motor_akilli_dip_uyumsuzluk(df: pd.DataFrame) -> Optional[dict]:
     return None
 
 
+def motor_gunluk_vcp(df_1d: pd.DataFrame) -> Optional[dict]:
+    """
+    2) GÜNLÜK VCP — HUNİ TİPİ VOLATİLİTE DARALMASI (MARK MINERVINI):
+    - Ana trend sağlıklı (Close > EMA50, EMA21 >= EMA50*0.99, EMA200 altında derin düşüşte değil)
+    - Son 20G -> 10G -> 5G aralıkları kademeli daralıyor (r5 <= %8.5, r10 <= r20*0.85, r5 <= r10*0.80)
+    - ATR10 <= ATR30 * 0.92 (volatilite sıkışması teyidi)
+    - 10 günlük dar kutu tavanını güçlü yeşil mum ve hacimle (≥1.20x & ≥5M ₺) yeni kırıyor (≤%5)
+    """
+    if df_1d is None or len(df_1d) < 65:
+        return None
+    row, prev = df_1d.iloc[-1], df_1d.iloc[-2]
+    op, c, pc = float(row["Open"]), float(row["Close"]), float(prev["Close"])
+    if not all(np.isfinite(v) for v in [op, c, pc]) or c <= 0 or c <= op:
+        return None
+    if _mum_kapanis_gucu(row) < 0.55:
+        return None
+
+    # Huni tipi daralma (bugun haric son 20 / 10 / 5 gun)
+    h20, l20 = float(df_1d["High"].iloc[-21:-1].max()), float(df_1d["Low"].iloc[-21:-1].min())
+    h10, l10 = float(df_1d["High"].iloc[-11:-1].max()), float(df_1d["Low"].iloc[-11:-1].min())
+    h5, l5 = float(df_1d["High"].iloc[-6:-1].max()), float(df_1d["Low"].iloc[-6:-1].min())
+    if min(l20, l10, l5, h10) <= 0:
+        return None
+
+    # Kutu tavan kirilimi kontrolu (hizli on-eleme)
+    if not (c > h10 and pc <= h10):
+        return None
+    uzak = (c - h10) / h10 * 100.0
+    if not (0.0 < uzak <= 5.0):
+        return None
+
+    r20 = (h20 - l20) / l20 * 100.0
+    r10 = (h10 - l10) / l10 * 100.0
+    r5 = (h5 - l5) / l5 * 100.0
+    if not (r5 <= 8.5 and r10 <= r20 * 0.85 and r5 <= r10 * 0.80):
+        return None
+
+    # Trend + ATR + RSI + Hacim kontrolu
+    ema21 = float(hesapla_ema(df_1d["Close"], 21).iloc[-1])
+    ema50 = float(hesapla_ema(df_1d["Close"], 50).iloc[-1])
+    if not (c > ema50 and ema21 >= ema50 * 0.99):
+        return None
+    if len(df_1d) >= 150:
+        ema200 = float(hesapla_ema(df_1d["Close"], 200).iloc[-1])
+        if np.isfinite(ema200) and c < ema200 * 0.97:
+            return None
+
+    atr10 = float(hesapla_atr_wilder(df_1d, 10).iloc[-1])
+    atr30 = float(hesapla_atr_wilder(df_1d, 30).iloc[-1])
+    if not (np.isfinite(atr10) and np.isfinite(atr30) and atr30 > 0 and atr10 <= atr30 * 0.92):
+        return None
+
+    rsi_d = float(hesapla_rsi_wilder(df_1d["Close"], 14).iloc[-1])
+    if not (np.isfinite(rsi_d) and 50.0 <= rsi_d <= 72.0):
+        return None
+
+    hx_d = 1.0
+    if "Volume" in df_1d.columns:
+        vol_son = float(row["Volume"])
+        vol_prev = float(prev["Volume"])
+        vol_sma = float(df_1d["Volume"].iloc[-21:-1].mean())
+        htl_d = max(c * vol_son, pc * vol_prev)
+        if not np.isfinite(htl_d) or htl_d < 5_000_000:
+            return None
+        if np.isfinite(vol_sma) and vol_sma > 0:
+            hx_d = max(vol_son, vol_prev) / vol_sma
+            if hx_d < 1.20:
+                return None
+
+    return {
+        "seviye": f"VCP Tavan: {h10:.2f}",
+        "not": f"1G VCP %{r20:.0f}→%{r10:.0f}→%{r5:.1f} · +%{uzak:.1f} · {hx_d:.1f}x",
+    }
+
+
+def motor_gunluk_uclu_uyanis(df_1d: pd.DataFrame) -> Optional[dict]:
+    """
+    3) GÜNLÜK T3 + EMA34 + SUPERTREND ÜÇLÜ UYANIŞI:
+    - Haftalık Tillson T3 (5, 0.7) AL'da (Close > W_T3 ve W_T3 yükseliyor)
+    - Günlükte fiyat EMA34 + Tillson T3 (yeşil) + Supertrend (10, 3) AL'da
+    - Bu üçlü uyum son 1-2 barda YENİ tamamlanmış (eski yorgun trend değil)
+    - EMA34'ten +%0 – %5.0 içinde, güçlü yeşil mum, RSI 48–68 ve günlük ≥5M ₺ hacim
+    """
+    if df_1d is None or len(df_1d) < 65:
+        return None
+    row, prev = df_1d.iloc[-1], df_1d.iloc[-2]
+    op, c, pc = float(row["Open"]), float(row["Close"]), float(prev["Close"])
+    if not all(np.isfinite(v) for v in [op, c, pc]) or c <= 0 or c <= op:
+        return None
+    if _mum_kapanis_gucu(row) < 0.50:
+        return None
+
+    # Hizli EMA34 + T3 on-eleme
+    e34_ser = hesapla_ema(df_1d["Close"], 34)
+    e34_now = float(e34_ser.iloc[-1])
+    if not np.isfinite(e34_now) or e34_now <= 0 or c <= e34_now:
+        return None
+    uzak = (c - e34_now) / e34_now * 100.0
+    if uzak > 5.0:
+        return None
+
+    t3_ser = hesapla_tillson_t3(df_1d, 5, 0.7)
+    t3_now, t3_p1 = float(t3_ser.iloc[-1]), float(t3_ser.iloc[-2])
+    if not (np.isfinite(t3_now) and np.isfinite(t3_p1) and c > t3_now and t3_now > t3_p1):
+        return None
+
+    # Gunluk likidite kontrolu (tamamlanmis bar korumali)
+    if "Volume" in df_1d.columns:
+        htl_d = max(c * float(row["Volume"]), pc * float(prev["Volume"]))
+        if not np.isfinite(htl_d) or htl_d < 5_000_000:
+            return None
+
+    rsi_d = float(hesapla_rsi_wilder(df_1d["Close"], 14).iloc[-1])
+    if not (np.isfinite(rsi_d) and 48.0 <= rsi_d <= 68.0):
+        return None
+
+    # Gunluk Supertrend (10, 3.0)
+    sub_st = df_1d.iloc[-120:]
+    _, st_dir = hesapla_supertrend(sub_st, period=10, multiplier=3.0)
+    if int(st_dir.iloc[-1]) != 1:
+        return None
+
+    # Son 1-2 barda yeni uyanis kontrolu (-2 veya -3 barinda ucluden en az biri eksikti)
+    def uclu_tam_mi(off: int) -> bool:
+        ci = float(df_1d["Close"].iloc[off])
+        e34i = float(e34_ser.iloc[off])
+        t3i = float(t3_ser.iloc[off])
+        t3_prev = float(t3_ser.iloc[off - 1])
+        sti = int(st_dir.iloc[off])
+        return (ci > e34i) and (ci > t3i) and (t3i > t3_prev) and (sti == 1)
+
+    if uclu_tam_mi(-2) and uclu_tam_mi(-3):
+        return None
+
+    # Haftalik Tillson T3 (5, 0.7) AL onayi
+    df_w = df_1d[["Open", "High", "Low", "Close"]].resample("W-FRI").agg({
+        "Open": "first", "High": "max", "Low": "min", "Close": "last",
+    }).dropna()
+    if len(df_w) < 15:
+        return None
+    wt3 = hesapla_tillson_t3(df_w, 5, 0.7)
+    if not (float(df_w["Close"].iloc[-1]) > float(wt3.iloc[-1]) and float(wt3.iloc[-1]) > float(wt3.iloc[-2])):
+        return None
+
+    return {
+        "seviye": f"1G E34: {e34_now:.2f}",
+        "not": f"Haftalık T3 AL · 1G E34+T3+ST yeni uyanış (+%{uzak:.1f})",
+    }
+
+
 # =====================================================================
 # 7) DÜŞEN KIRILIMI (FATHERPRO) & TD SEQUENTIAL (PINE v5 BİREBİR)
 # =====================================================================
@@ -1596,7 +1746,8 @@ def main():
                         "HACIM ORANI": hacim_orani, "4H HACIM (M TL)": hacim_tl_m,
                     })
 
-                karma_hacim_ok = np.isfinite(fiyat * vol_now) and (fiyat * vol_now) >= KARMA_MIN_4H_HACIM_TL
+                prev_htl_karma = (float(df_ind.iloc[-2]["Close"]) * float(df_ind.iloc[-2]["Volume"])) if len(df_ind) >= 2 else 0.0
+                karma_hacim_ok = max(fiyat * vol_now if np.isfinite(fiyat * vol_now) else 0.0, prev_htl_karma if np.isfinite(prev_htl_karma) else 0.0) >= KARMA_MIN_4H_HACIM_TL
                 if karma_hacim_ok:
                     pb_res = motor_trend_pullback(df_ind)
                     sqz_res = motor_ttm_squeeze(df_ind)
@@ -1604,6 +1755,9 @@ def main():
                     div_res = motor_akilli_dip_uyumsuzluk(df_ind)
                 else:
                     pb_res = sqz_res = rs_res = div_res = None
+
+                vcp_res = motor_gunluk_vcp(df_1d)
+                uclu_res = motor_gunluk_uclu_uyanis(df_1d)
 
                 bulunanlar = []
                 if pb_res:
@@ -1614,12 +1768,17 @@ def main():
                     bulunanlar.append(("RS", "LİDER HİSSE (RS)", rs_res))
                 if div_res:
                     bulunanlar.append(("DIV", "AKILLI DİP", div_res))
+                if vcp_res:
+                    bulunanlar.append(("VCP", "VCP PATLAMA (1G)", vcp_res))
+                if uclu_res:
+                    bulunanlar.append(("UCLU", "1G ÜÇLÜ UYANIŞ", uclu_res))
 
                 if bulunanlar:
                     ek_sonuclar.append({
                         "_adet": len(bulunanlar), "_ana_var": ana_var,
                         "_pb": pb_res is not None, "_sqz": sqz_res is not None,
                         "_rs": rs_res is not None, "_div": div_res is not None,
+                        "_vcp": vcp_res is not None, "_uclu": uclu_res is not None,
                         "SEMBOL": sym, "MUM ZAMANI": mum_zamani,
                         "STRATEJILER": " + ".join(x[1] for x in bulunanlar),
                         "FIYAT": round(fiyat, 2),
@@ -2604,12 +2763,14 @@ def build_full_html(
     else:
         td_rows = '<tr><td colspan="8" class="empty-row">9-13-9 İdeal Alış veya T-AL sinyali üreten hisse bulunamadı.</td></tr>'
 
-    # 4) EK 4 STRATEJİ PANELİ
+    # 4) KARMA TARAMA PANELİ (4S + GÜNLÜK VCP & ÜÇLÜ UYANIŞ)
     ek_n = len(ek_df)
     pb_n = int(ek_df["_pb"].sum()) if ek_n else 0
     sqz_n = int(ek_df["_sqz"].sum()) if ek_n else 0
     rs_n = int(ek_df["_rs"].sum()) if ek_n else 0
     div_n = int(ek_df["_div"].sum()) if ek_n else 0
+    vcp_n = int(ek_df["_vcp"].sum()) if ek_n else 0
+    uclu_n = int(ek_df["_uclu"].sum()) if ek_n else 0
     coklu_n = int((ek_df["_adet"] >= 2).sum()) if ek_n else 0
 
     ek_rows = ""
@@ -2624,6 +2785,10 @@ def build_full_html(
                 roz.append('<span class="badge b-rs">🚀 LİDER RS</span>')
             if r["_div"]:
                 roz.append('<span class="badge b-div">🧲 AKILLI DİP</span>')
+            if r["_vcp"]:
+                roz.append('<span class="badge b-dip">💎 VCP (1G)</span>')
+            if r["_uclu"]:
+                roz.append('<span class="badge b-gold">⚡ 1G ÜÇLÜ UYANIŞ</span>')
             ana_tag = '<span class="ana-tag">★ ANA</span>' if r["_ana_var"] else ""
             rs_v = float(r["XU100 FARK (20B %)"])
             rs_clr = "#34d399" if rs_v >= 0 else "#f87171"
@@ -2634,6 +2799,7 @@ def build_full_html(
             <tr class="{'row-gold' if r['_adet']>=2 else ''}" data-sym="{r['SEMBOL']}"
                 data-pb="{1 if r['_pb'] else 0}" data-sqz="{1 if r['_sqz'] else 0}"
                 data-rs="{1 if r['_rs'] else 0}" data-div="{1 if r['_div'] else 0}"
+                data-vcp="{1 if r['_vcp'] else 0}" data-uclu="{1 if r['_uclu'] else 0}"
                 data-multi="{1 if r['_adet']>=2 else 0}">
               <td>{make_tv_link(r['SEMBOL'], '240')} {ana_tag}{yeni_rozet(r['SEMBOL'])}<div class="sub">İlk: {r['MUM ZAMANI']} {sektor_etiket(r['SEMBOL'])}</div></td>
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{' '.join(roz)}</div></td>
@@ -2647,6 +2813,8 @@ def build_full_html(
         ek_tablo = f"""
         <div class="filters" id="eflt">
           <button class="fbtn active" onclick="fEk('all',this)">Tümü ({ek_n})</button>
+          <button class="fbtn" onclick="fEk('vcp',this)">💎 VCP 1G ({vcp_n})</button>
+          <button class="fbtn" onclick="fEk('uclu',this)">⚡ 1G Üçlü Uyanış ({uclu_n})</button>
           <button class="fbtn" onclick="fEk('pb',this)">📈 Pullback ({pb_n})</button>
           <button class="fbtn" onclick="fEk('sqz',this)">💣 Squeeze ({sqz_n})</button>
           <button class="fbtn" onclick="fEk('rs',this)">🚀 Lider RS ({rs_n})</button>
@@ -2659,7 +2827,7 @@ def build_full_html(
             <th class="num">RSI 14</th><th class="num">XU100 (20B)</th><th class="num">4H HACİM</th><th>DETAY</th>
           </tr></thead><tbody>{ek_rows}</tbody></table></div>"""
     else:
-        ek_tablo = '<div class="empty">🧪 Mevcut 4H mumda Karma Tarama kriterine uyan hisse bulunamadı.</div>'
+        ek_tablo = '<div class="empty">🧪 Mevcut taramada Karma Tarama kriterine uyan hisse bulunamadı.</div>'
 
     # 5) EN ALTTA: AKILLI TOP 5 KARAR MOTORU (TILLSON T3 + EMA34 + RSI UYUMSUZLUK)
     top5_n = len(top5_list)
@@ -3140,11 +3308,13 @@ def build_full_html(
     <!-- 4) KARMA TARAMA -->
     <section class="panel" id="karma">
       <div class="phdr">
-        <div class="ptitle">🧪 KARMA TARAMA (4 SAAT)</div>
-        <div class="pmeta">Trend Pullback · TTM Squeeze · Lider Hisse (RS) · Akıllı Dip (Hacim + Kapanış Gücü + 1A ≤%30 Filtreli)</div>
+        <div class="ptitle">🧪 KARMA TARAMA (4S + GÜNLÜK)</div>
+        <div class="pmeta">Günlük VCP · 1G Üçlü Uyanış (Haftalık T3 + E34/T3/ST) · Pullback · Squeeze · Lider RS · Akıllı Dip (1A ≤%30 Filtreli)</div>
       </div>
       <div class="kpis">
         <div class="kpi"><div class="kl">Toplam Aday</div><div class="kv">{ek_n}</div></div>
+        <div class="kpi"><div class="kl">💎 VCP (1G)</div><div class="kv" style="color:#22d3ee;">{vcp_n}</div></div>
+        <div class="kpi"><div class="kl">⚡ 1G Üçlü Uyanış</div><div class="kv" style="color:#fbbf24;">{uclu_n}</div></div>
         <div class="kpi"><div class="kl">📈 Pullback</div><div class="kv" style="color:#34d399;">{pb_n}</div></div>
         <div class="kpi"><div class="kl">💣 Squeeze</div><div class="kv" style="color:#fb923c;">{sqz_n}</div></div>
         <div class="kpi"><div class="kl">🚀 Lider RS</div><div class="kv" style="color:#f472b6;">{rs_n}</div></div>
@@ -3204,6 +3374,8 @@ def build_full_html(
         else if (mode === 'sqz') ok = tr.dataset.sqz === '1';
         else if (mode === 'rs') ok = tr.dataset.rs === '1';
         else if (mode === 'div') ok = tr.dataset.div === '1';
+        else if (mode === 'vcp') ok = tr.dataset.vcp === '1';
+        else if (mode === 'uclu') ok = tr.dataset.uclu === '1';
         else if (mode === 'multi') ok = tr.dataset.multi === '1';
         tr.style.display = ok ? '' : 'none';
       }});

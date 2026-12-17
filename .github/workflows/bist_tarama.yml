@@ -34,11 +34,26 @@ jobs:
       - name: Kütüphaneleri yükle
         run: pip install -r requirements.txt
 
+      - name: Önceki ilk tespit hafızasını geri yükle
+        uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: fatherpro-state-${{ github.run_id }}
+          restore-keys: |
+            fatherpro-state-
+
       - name: FATHERPRO Tüm Taramaları Çalıştır
         env:
           GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON }}
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
         run: python tarama.py
+
+      - name: İlk tespit hafızasını önbelleğe kaydet
+        uses: actions/cache/save@v4
+        if: success()
+        with:
+          path: state.json
+          key: fatherpro-state-${{ github.run_id }}
 
       - name: 60 Gün Kuralı Koruması (15 günde bir otomatik canlılık güncellemesi)
         run: |

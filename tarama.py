@@ -14,7 +14,7 @@ import os
 import re
 import time
 import warnings
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -99,10 +99,34 @@ AYNI_HISSE_TEKRAR_EKLEME = True
 # 2) BIST TÜM HİSSELER VE PAKETLİ VERİ İNDİRME
 # =====================================================================
 
+SEKTOR_CEVIRI = {
+    "Finance": "Finans",
+    "Energy Minerals": "Enerji",
+    "Utilities": "Enerji/Altyapı",
+    "Electronic Technology": "Teknoloji/Savunma",
+    "Technology Services": "Yazılım/BT",
+    "Producer Manufacturing": "Sanayi/Üretim",
+    "Non-Energy Minerals": "Maden/Çimento",
+    "Process Industries": "Kimya/Malzeme",
+    "Industrial Services": "İnşaat/Taahhüt",
+    "Transportation": "Ulaştırma",
+    "Retail Trade": "Perakende",
+    "Consumer Non-Durables": "Gıda/Tüketim",
+    "Consumer Durables": "Dayanıklı Tüketim",
+    "Consumer Services": "Turizm/Hizmet",
+    "Health Technology": "Sağlık",
+    "Health Services": "Sağlık Hizmet",
+    "Communications": "İletişim",
+    "Commercial Services": "Ticari Hizmet",
+    "Distribution Services": "Dağıtım",
+    "Miscellaneous": "Holding/Diğer",
+}
+
+
 def get_all_bist_stocks():
     headers = {"User-Agent": "Mozilla/5.0"}
 
-    # 1. Kaynak: TradingView Turkey Scanner
+    # 1. Kaynak: TradingView Turkey Scanner (sembol + sektor)
     try:
         url = "https://scanner.tradingview.com/turkey/scan"
         payload = {
@@ -113,21 +137,29 @@ def get_all_bist_stocks():
             "options": {"lang": "tr"},
             "markets": ["turkey"],
             "symbols": {"query": {"types": []}, "tickers": []},
-            "columns": ["name"],
+            "columns": ["name", "sector"],
             "sort": {"sortBy": "name", "sortOrder": "asc"},
             "range": [0, 1500],
         }
         r = requests.post(url, json=payload, headers=headers, timeout=20)
         r.raise_for_status()
         data = r.json().get("data", [])
-        stocks = sorted({
-            item["s"].split(":")[1].strip().upper()
-            for item in data
-            if ":" in item.get("s", "")
-        })
-        stocks = [k for k in stocks if k.isalnum() and 3 <= len(k) <= 6 and k not in HARIC_SEMBOLLER]
+        sektor_map = {}
+        stock_set = set()
+        for item in data:
+            s_raw = item.get("s", "")
+            if ":" not in s_raw:
+                continue
+            sym = s_raw.split(":")[1].strip().upper()
+            if sym.isalnum() and 3 <= len(sym) <= 6 and sym not in HARIC_SEMBOLLER:
+                stock_set.add(sym)
+                d_cols = item.get("d", [])
+                if len(d_cols) >= 2 and isinstance(d_cols[1], str) and d_cols[1].strip():
+                    ham_sek = d_cols[1].strip()
+                    sektor_map[sym] = SEKTOR_CEVIRI.get(ham_sek, ham_sek)
+        stocks = sorted(stock_set)
         if len(stocks) >= 150:
-            return stocks, False
+            return stocks, False, sektor_map
     except Exception as e:
         print(f"TradingView API hatasi: {e}")
 
@@ -143,7 +175,7 @@ def get_all_bist_stocks():
         })
         stocks = [k for k in stocks if k.isalnum() and 3 <= len(k) <= 6 and k not in HARIC_SEMBOLLER]
         if len(stocks) >= 150:
-            return stocks, False
+            return stocks, False, {}
     except Exception as e:
         print(f"Bigpara API hatasi: {e}")
 
@@ -155,7 +187,7 @@ def get_all_bist_stocks():
         "SOKM", "TAVHL", "TCELL", "THYAO", "TKFEN", "TOASO", "TSKB", "TTKOM", "TUPRS", "ULKER",
         "VAKBN", "VESTL", "YEOTK", "YKBNK", "ZOREN",
     ]
-    return [k for k in yedek if k not in HARIC_SEMBOLLER], True
+    return [k for k in yedek if k not in HARIC_SEMBOLLER], True, {}
 
 
 def download_in_batches(tickers, period, interval, batch_size=BATCH_SIZE):
@@ -439,8 +471,8 @@ def xu100_bilgileri_al():
 
                 e34_uzak = (cd - e34) / e34 * 100.0 if e34 > 0 else 0.0
                 e200_ok = np.isfinite(e200) and cd > e200
-                info["d_e34"] = f"{'ÜSTÜ' if cd > e34 else 'ALTI'} ({e34_uzak:+.1f}%)"
-                info["d_e200"] = "ÜSTÜ ✓" if e200_ok else ("ALTI ✗" if np.isfinite(e200) else "—")
+                info["d_e34"] = f"{e34_uzak:+.1f}%"
+                info["d_e200"] = "E200 ✓" if e200_ok else ("E200 ✗" if np.isfinite(e200) else "—")
                 info["st"] = "AL ✓" if st_al else "SAT ✗"
                 info["macd"] = "AL ✓" if macd_al else ("TOPARLIYOR" if hist_art else "SAT ✗")
                 info["rsi"] = round(rsi_d, 1) if np.isfinite(rsi_d) else None
@@ -1245,9 +1277,15 @@ def td_sequential_tara(df, setup_len=9, compare_bar=4, cd_len=13, use_recycle=Tr
 # =====================================================================
 
 def make_tv_link(sym, interval="D", cls="sym-link"):
-    # Tum grafik linkleri dogrudan TradingView GUNLUK (D) periyodunda acilir
+    # Tum grafik linkleri dogrudan TradingView GUNLUK (D) periyodunda acilir + sayfa ici hizli grafik & favori yildiz
     url = f"https://tr.tradingview.com/chart/?symbol=BIST:{sym}&interval=D"
-    return f'<a href="{url}" target="_blank" rel="noopener noreferrer" class="{cls}">{sym} ↗</a>'
+    return (
+        f'<span class="sym-wrap" data-sym="{sym}">'
+        f'<button type="button" class="star-btn" data-star="{sym}" onclick="toggleFav(\'{sym}\',this)" title="İzleme listeme ekle/çıkar">☆</button>'
+        f'<a href="{url}" target="_blank" rel="noopener noreferrer" class="{cls}">{sym} ↗</a>'
+        f'<button type="button" class="chart-btn" onclick="openChart(\'{sym}\')" title="Sayfa içi hızlı grafik">📈</button>'
+        f'</span>'
+    )
 
 
 def main():
@@ -1264,9 +1302,9 @@ def main():
     xu100_20b = xu100_info["getiri_20b"]
     xu100_fiyat = xu100_info["fiyat"]
     xu100_gunluk = xu100_info["gunluk_yuzde"]
-    bist_hisseler, yedek_mi = get_all_bist_stocks()
+    bist_hisseler, yedek_mi, sektor_map = get_all_bist_stocks()
     tickers = [f"{s}.IS" for s in bist_hisseler]
-    print(f"   BIST100 Rejim: {xu100_info['rejim']} ({xu100_info['skor']}/100) | Toplam {len(bist_hisseler)} hisse bulundu.")
+    print(f"   BIST100 Rejim: {xu100_info['rejim']} ({xu100_info['skor']}/100) | Toplam {len(bist_hisseler)} hisse ({len(sektor_map)} sektor) bulundu.")
 
     print("2) 1 saatlik veriler indiriliyor (1S & 4S)...")
     data_1h_map = download_in_batches(tickers, period="1y", interval="1h", batch_size=BATCH_SIZE)
@@ -1282,6 +1320,7 @@ def main():
     rsi_haritasi = {}
     skor_verisi_haritasi = {}
     df_1d_cache = {}
+    breadth = {"toplam": 0, "yukselen": 0, "dusen": 0, "yatay": 0, "ema34_ustu": 0, "ema34_n": 0, "st_al": 0, "st_n": 0}
     td_ok_1d = 0
     td_ok_4s = 0
     tamamlanan_gun = 0
@@ -1296,6 +1335,29 @@ def main():
         df_1d, eklendi = eksik_gunu_tamamla(data_1d_map.get(tkr), df_1h_clean)
         if eklendi:
             tamamlanan_gun += 1
+
+        # --- BIST PİYASA GENİŞLİĞİ (MARKET BREADTH — TÜM HİSSELER) ---
+        if df_1d is not None and len(df_1d) >= 2:
+            c_b0 = float(df_1d["Close"].iloc[-1])
+            c_b1 = float(df_1d["Close"].iloc[-2])
+            if np.isfinite(c_b0) and np.isfinite(c_b1) and c_b1 > 0:
+                breadth["toplam"] += 1
+                if c_b0 > c_b1:
+                    breadth["yukselen"] += 1
+                elif c_b0 < c_b1:
+                    breadth["dusen"] += 1
+                else:
+                    breadth["yatay"] += 1
+            if len(df_1d) >= 40:
+                e34_b = float(hesapla_ema(df_1d["Close"], 34).iloc[-1])
+                if np.isfinite(e34_b) and e34_b > 0:
+                    breadth["ema34_n"] += 1
+                    if c_b0 > e34_b:
+                        breadth["ema34_ustu"] += 1
+                _, st_b_dir = hesapla_supertrend(df_1d.iloc[-120:], period=10, multiplier=3.0)
+                breadth["st_n"] += 1
+                if int(st_b_dir.iloc[-1]) == 1:
+                    breadth["st_al"] += 1
 
         # --- GLOBAL FİLTRE: SON 1 AYDA (21 İŞLEM GÜNÜ) %30+ YÜKSELENLERİ ELE ---
         if df_1d is not None and len(df_1d) >= 22:
@@ -1556,12 +1618,19 @@ def main():
     tum_birlesik = _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time)
 
     # Sembol bazli kesintisiz ilk tespit saati & fiyati (ORTAK ve TOP 5 icin)
+    onceki_var = bool(prev_state)
+    yeni_girenler = []
     for x in tum_birlesik:
         s = x["SEMBOL"]
         anahtar = f"ANY:{s}"
+        yeni_mi = onceki_var and (anahtar not in prev_state)
         ilk_s, ilk_f = _ilk_tespit_coz(prev_state, new_state, anahtar, tr_time, _canli_veya(s, x["FIYAT"]))
         x["MUM"] = ilk_s
         x["FIYAT"] = ilk_f
+        x["YENI_MI"] = yeni_mi
+        x["SEKTOR"] = sektor_map.get(s, "")
+        if yeni_mi:
+            yeni_girenler.append(s)
         f15 = fiyat_15m_map.get(s)
         if f15:
             x["FIYAT_15M"] = f15["fiyat"]
@@ -1572,19 +1641,31 @@ def main():
             x["SAAT_15M"] = ""
             x["GUNLUK_PCT"] = None
 
-    print(f"   [STATE] Onceki hafiza: {len(prev_state)} kayit | Korunan aktif tespit: {korunan_sayac} | Yeni aktif kayit: {len(new_state)}")
+    # Bir onceki taramada aktif olup bu taramada sartlari bozularak dusenler
+    onceki_semboller = {k.split(":", 1)[1] for k in prev_state.keys() if k.startswith("ANY:")}
+    simdiki_semboller = {x["SEMBOL"] for x in tum_birlesik}
+    taramadan_dusenler = sorted(onceki_semboller - simdiki_semboller) if onceki_var else []
+    yeni_girenler = sorted(set(yeni_girenler))
+
+    # Sicak sektorler (taramada en cok sinyal ureten ilk 6 sektor)
+    sektor_sayac = Counter(x["SEKTOR"] for x in tum_birlesik if x.get("SEKTOR"))
+    sicak_sektorler = sektor_sayac.most_common(6)
+
+    print(f"   [STATE] Onceki hafiza: {len(prev_state)} kayit | Korunan aktif tespit: {korunan_sayac} | Yeni giren: {len(yeni_girenler)} | Dusen: {len(taramadan_dusenler)} | Aktif: {len(new_state)}")
 
     ortak_list = sorted(
         [x for x in tum_birlesik if len(x["GRUPLAR"]) >= 2],
         key=lambda x: (-len(x["GRUPLAR"]), -len(x["STRATEJILER"]), x["SEMBOL"]),
     )
-    top5_list, veto_ozet = akilli_top5_sec(tum_birlesik, skor_verisi_haritasi, df_1d_cache, fiyat_15m_map, xu100_info, top_n=5)
+    top5_list, veto_ozet, veto_adaylar = akilli_top5_sec(tum_birlesik, skor_verisi_haritasi, df_1d_cache, fiyat_15m_map, xu100_info, top_n=5)
 
     # --- HTML & STATE.JSON OLUŞTUR ---
     html_icerik = build_full_html(
         ana_df=ana_df, ek_df=ek_df, dk_results=dk_results, dk_multi=dk_multi,
         td_sonuclar=td_sonuclar, ortak_list=ortak_list, top5_list=top5_list,
-        veto_ozet=veto_ozet, xu100_info=xu100_info,
+        veto_ozet=veto_ozet, veto_adaylar=veto_adaylar, xu100_info=xu100_info,
+        breadth=breadth, sicak_sektorler=sicak_sektorler, sektor_map=sektor_map,
+        yeni_girenler=yeni_girenler, taramadan_dusenler=taramadan_dusenler,
         fiyat_15m_map=fiyat_15m_map,
         td_ok_1d=td_ok_1d, td_ok_4s=td_ok_4s,
         tamamlanan_gun=tamamlanan_gun, toplam_hisse=len(bist_hisseler),
@@ -1617,7 +1698,7 @@ def main():
         f"TAMAMLANDI ({gecen_sure:.1f} sn) | 1A >%{MAKS_AYLIK_GETIRI_YUZDE:g} Elenen: {elenen_aylik_30} | "
         f"Ana: {len(ana_df)} | Dusen Kirilim: {sum(len(v) for v in dk_results.values())} | "
         f"TD: {len(td_sonuclar)} | Karma: {len(ek_df)} | "
-        f"Top5: {len(top5_list)} (Veto L:{veto_ozet['likidite']} D:{veto_ozet['direnc']} E:{veto_ozet['endeks']})"
+        f"Top5: {len(top5_list)} (Veto L:{veto_ozet['likidite']} D:{veto_ozet['direnc']} T:{veto_ozet['tavan']} E:{veto_ozet['endeks']})"
     )
 
 
@@ -1634,7 +1715,8 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fi
     + Hard Veto Kapıları: Likidite (<5M ₺), Yakın 60G Direnç + Düşük R:R, Endeks Savunma Modu
     """
     puanlilar = []
-    veto_sayac = {"likidite": 0, "direnc": 0, "endeks": 0}
+    veto_adaylar = []
+    veto_sayac = {"likidite": 0, "direnc": 0, "tavan": 0, "endeks": 0}
     endeks_zayif = xu100_info.get("rejim_kod") == "ZAYIF"
 
     for it in tum_birlesik:
@@ -1730,6 +1812,21 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fi
         # --- VETO 2: YAKIN 60G DUVAR DİRENCİ + DÜŞÜK R:R ---
         if direnc_mesafe_pct < 2.0 and rr_orani < 1.5:
             veto_sayac["direnc"] += 1
+            veto_adaylar.append({
+                "SEMBOL": sym, "SKOR": 0, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
+                "RS_FARK": rs, "GRUP_STR": it["GRUP_STR"], "SEKTOR": it.get("SEKTOR", ""),
+                "SEBEP": f"60G Direnç (+%{direnc_mesafe_pct:.1f} · {rr_orani:.1f}R)",
+            })
+            continue
+
+        # --- VETO 2B: TAVAN KİLİDİ KORUMASI (≥ +%9.0) ---
+        if gunluk_pct is not None and gunluk_pct >= 9.0:
+            veto_sayac["tavan"] += 1
+            veto_adaylar.append({
+                "SEMBOL": sym, "SKOR": 0, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
+                "RS_FARK": rs, "GRUP_STR": it["GRUP_STR"], "SEKTOR": it.get("SEKTOR", ""),
+                "SEBEP": f"Tavan Kilidi (+%{gunluk_pct:.1f})",
+            })
             continue
 
         # --- HAFTALIK (1H) ANALİZ ---
@@ -1914,6 +2011,16 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fi
         # --- VETO 3: ENDEKS SAVUNMA MODU (ZAYIF ENDEKSTE SADECE GÜÇLÜ AYRIŞANLAR) ---
         if endeks_zayif and not (rs >= 4.0 and puan >= 75):
             veto_sayac["endeks"] += 1
+            eksik = []
+            if puan < 75:
+                eksik.append(f"Skor {puan}<75")
+            if rs < 4.0:
+                eksik.append(f"RS {rs:+.1f}%<+4%")
+            veto_adaylar.append({
+                "SEMBOL": sym, "SKOR": puan, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
+                "RS_FARK": rs, "GRUP_STR": it["GRUP_STR"], "SEKTOR": it.get("SEKTOR", ""),
+                "SEBEP": f"Endeks Savunma ({' · '.join(eksik)})",
+            })
             continue
 
         if puan >= 80:
@@ -1961,16 +2068,40 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fi
         })
 
     puanlilar.sort(key=lambda x: (-x["SKOR"], -len(x["GRUPLAR"]), -x["RS_FARK"], -x["HACIM_X"], x["SEMBOL"]))
-    return puanlilar[:top_n], veto_sayac
+    veto_adaylar.sort(key=lambda x: (-x["SKOR"], -x["RS_FARK"], x["SEMBOL"]))
+    return puanlilar[:top_n], veto_sayac, veto_adaylar[:8]
 
 
 def build_full_html(
     ana_df, ek_df, dk_results, dk_multi, td_sonuclar, ortak_list, top5_list,
-    veto_ozet, xu100_info, fiyat_15m_map,
+    veto_ozet, veto_adaylar, xu100_info, breadth, sicak_sektorler, sektor_map,
+    yeni_girenler, taramadan_dusenler, fiyat_15m_map,
     td_ok_1d, td_ok_4s, tamamlanan_gun, toplam_hisse, elenen_aylik_30,
     tr_time, gecen_sure, xu100_20b, xu100_fiyat, xu100_gunluk,
     seans_acik, yedek_mi,
 ):
+    yeni_set = set(yeni_girenler)
+
+    def tv_copy_btn(semboller: list) -> str:
+        temiz = []
+        gorulen = set()
+        for s in semboller:
+            st = str(s).strip().upper()
+            if st and st not in gorulen:
+                gorulen.add(st)
+                temiz.append(f"BIST:{st}")
+        if not temiz:
+            return ""
+        csv_str = ",".join(temiz)
+        return f'<button type="button" class="copy-btn" onclick="copyTV(this, \'{csv_str}\')" title="TradingView izleme listesi formatında kopyala">📋 TV Kopyala ({len(temiz)})</button>'
+
+    def yeni_rozet(sym: str) -> str:
+        return ' <span class="badge-new">🆕 YENİ</span>' if sym in yeni_set else ""
+
+    def sektor_etiket(sym: str) -> str:
+        sk = sektor_map.get(sym, "")
+        return f'<span class="sec-tag">{sk}</span>' if sk else ""
+
     def fiyat_15m_html(sym: str, ilk_fiyat: float, ilk_saat: str = "") -> str:
         f15 = fiyat_15m_map.get(sym)
         kisa_saat = f" ({ilk_saat[-5:]})" if ilk_saat else ""
@@ -1985,6 +2116,63 @@ def build_full_html(
             fk = (f_canli / ilk_fiyat - 1.0) * 100.0
             fark_html = f' <span class="{"dist-pos" if fk>=0 else "dist-neg"}">({fk:+.1f}%)</span>'
         return f"<span class='mono' title='{s15_tip}'>{f_canli:.2f} ₺</span>{gp_h}<div class='sub'>İlk{kisa_saat}: <span class='mono'>{ilk_fiyat:.2f} ₺</span>{fark_html}</div>"
+
+    # BIST Piyasa Genisligi (Market Breadth) & Sicak Sektorler HTML
+    b_top = breadth.get("toplam", 0)
+    b_yuk = breadth.get("yukselen", 0)
+    b_dus = breadth.get("dusen", 0)
+    b_e34_pct = round(breadth["ema34_ustu"] / breadth["ema34_n"] * 100.0) if breadth.get("ema34_n", 0) > 0 else 0
+    b_st_pct = round(breadth["st_al"] / breadth["st_n"] * 100.0) if breadth.get("st_n", 0) > 0 else 0
+    e34_clr = "#34d399" if b_e34_pct >= 55 else ("#fbbf24" if b_e34_pct >= 30 else "#fb7185")
+    st_clr = "#34d399" if b_st_pct >= 55 else ("#fbbf24" if b_st_pct >= 30 else "#fb7185")
+
+    breadth_html = ""
+    if b_top > 0:
+        sektor_chips = "".join(
+            f'<span class="sec-pill">{ad} <b>{cnt}</b></span>'
+            for ad, cnt in sicak_sektorler
+        )
+        sektor_bolum = f'<div class="mkt-sec-row"><span class="mkt-blbl">🔥 Sıcak Sektörler:</span> {sektor_chips}</div>' if sektor_chips else ""
+        breadth_html = f"""
+        <div class="mkt-breadth">
+          <div class="mkt-b-row">
+            <span class="mkt-blbl">📊 BIST Nabzı ({b_top} Hisse):</span>
+            <span class="b-chip"><b class="dist-pos">{b_yuk} ▲</b> / <b class="dist-neg">{b_dus} ▼</b></span>
+            <span class="b-chip">EMA34 Üstü: <b class="mono" style="color:{e34_clr};">%{b_e34_pct}</b></span>
+            <span class="b-chip">Supertrend AL: <b class="mono" style="color:{st_clr};">%{b_st_pct}</b></span>
+          </div>
+          {sektor_bolum}
+        </div>"""
+
+    # Yeni Girenler & Taramadan Dusenler bandi
+    delta_html = ""
+    if yeni_girenler or taramadan_dusenler:
+        yeni_chips = "".join(
+            f'<span class="delta-chip delta-in">{make_tv_link(s, "D", "sym-link")}</span>'
+            for s in yeni_girenler[:18]
+        )
+        yeni_part = (
+            f'<div class="delta-line"><span class="delta-lbl" style="color:#34d399;">🆕 Son Taramada Yeni Girenler ({len(yeni_girenler)}):</span><div class="delta-chips">{yeni_chips}</div></div>'
+            if yeni_girenler else ""
+        )
+        dusen_part = ""
+        if taramadan_dusenler:
+            d_list = " · ".join(f'<a href="https://tr.tradingview.com/chart/?symbol=BIST:{s}&interval=D" target="_blank" rel="noopener noreferrer" class="drop-link">{s}</a>' for s in taramadan_dusenler[:30])
+            dusen_part = f"""
+            <details class="drop-details">
+              <summary>❌ Önceki Taramadan Düşenler ({len(taramadan_dusenler)} hisse) — görmek için tıkla</summary>
+              <div class="drop-list">{d_list}</div>
+            </details>"""
+        delta_html = f'<section class="delta-bar">{yeni_part}{dusen_part}</section>'
+
+    # Client-side Favoriler icin hizli fiyat JSON haritasi
+    fpro_prices_js = json.dumps(
+        {
+            s: {"f": v["fiyat"], "p": v["gunluk_pct"], "sec": sektor_map.get(s, "")}
+            for s, v in fiyat_15m_map.items()
+        },
+        ensure_ascii=False,
+    )
 
     # 0) ORTAK ÇIKANLAR PANELİ (2+ TARAMA GRUBUNDA OLANLAR)
     ortak_n = len(ortak_list)
@@ -2003,13 +2191,13 @@ def build_full_html(
             st_txt = " · ".join(it["STRATEJILER"])
             rsi_txt = f"{it['RSI']:.1f}" if isinstance(it["RSI"], (int, float)) else "—"
             ortak_rows += f"""
-            <tr class="{'row-gold' if g_say >= 3 else ''}">
+            <tr class="{'row-gold' if g_say >= 3 else ''}" data-sym="{it['SEMBOL']}">
               <td class="sub">{idx_o}</td>
-              <td>{make_tv_link(it['SEMBOL'])}<div class="sub">İlk: {it['MUM']}</div></td>
+              <td>{make_tv_link(it['SEMBOL'])}{yeni_rozet(it['SEMBOL'])}<div class="sub">İlk: {it['MUM']} {sektor_etiket(it['SEMBOL'])}</div></td>
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{g_pills}</div></td>
               <td class="num price">{fiyat_15m_html(it['SEMBOL'], it['FIYAT'], it['MUM'])}</td>
               <td class="num">{rsi_txt}</td>
-              <td style="color:#cbd5e1;font-size:12px;">{st_txt}</td>
+              <td style="color:#d4d4d8;font-size:12px;">{st_txt}</td>
             </tr>"""
         ortak_tablo = f"""
         <div class="twrap"><table class="tbl">
@@ -2058,8 +2246,8 @@ def build_full_html(
             hx_html = f'<span class="vol-hi">🔥 {hx:.1f}x</span>' if hx >= 1.5 else f'<span class="sub">{hx:.1f}x ort.</span>'
 
             ana_rows += f"""
-            <tr class="{rcls}" data-dip="{1 if r['DIP DURUM']!='-' else 0}" data-ema="{1 if r['EMA DURUM']!='-' else 0}" data-combo="{1 if tip=='CIFTE_ONAY' else 0}" data-new="{1 if yeni else 0}">
-              <td>{make_tv_link(s, '240')}<div class="sub">İlk: {r['MUM ZAMANI']}</div></td>
+            <tr class="{rcls}" data-sym="{s}" data-dip="{1 if r['DIP DURUM']!='-' else 0}" data-ema="{1 if r['EMA DURUM']!='-' else 0}" data-combo="{1 if tip=='CIFTE_ONAY' else 0}" data-new="{1 if yeni else 0}">
+              <td>{make_tv_link(s, '240')}{yeni_rozet(s)}<div class="sub">İlk: {r['MUM ZAMANI']} {sektor_etiket(s)}</div></td>
               <td>{sbadge}<div style="margin-top:4px;">{yas_html}</div></td>
               <td class="num price">{fiyat_15m_html(s, r['FIYAT'], str(r['MUM ZAMANI']))}</td>
               <td class="num"><div style="color:{'#38bdf8' if r['DIP DURUM']!='-' else '#64748b'};font-weight:600;">{r['UST FIBO']:.2f}</div><div class="sub">Fark:%{r['FIBO FARK %']:.2f} · E34:{r['EMA34']:.2f}</div></td>
@@ -2091,7 +2279,7 @@ def build_full_html(
     multi_html = ""
     if multi_hits:
         chips = "".join([
-            f'<div class="multi-chip">{make_tv_link(sym, "240")} <span class="multi-tfs">{" · ".join(tfs)}</span></div>'
+            f'<div class="multi-chip" data-sym="{sym}">{make_tv_link(sym, "240")} <span class="multi-tfs">{" · ".join(tfs)}</span></div>'
             for sym, tfs in multi_hits
         ])
         multi_html = f'<div class="multi-box"><div class="multi-title">🔥 ÇOKLU PERİYOT KIRILIMI ({len(multi_hits)} Hisse)</div><div class="multi-grid">{chips}</div></div>'
@@ -2102,7 +2290,7 @@ def build_full_html(
             rhtml = '<tr><td colspan="3" class="empty-row">Kırılım bulunamadı</td></tr>'
         else:
             rhtml = "".join([
-                f'<tr><td>{make_tv_link(it["Hisse"], tv_tf)}{" 🔥" if len(dk_multi[it["Hisse"]])>=2 else ""}<div class="sub">İlk: {it.get("İlk Tespit", tr_time)}</div></td>'
+                f'<tr data-sym="{it["Hisse"]}"><td>{make_tv_link(it["Hisse"], tv_tf)}{" 🔥" if len(dk_multi[it["Hisse"]])>=2 else ""}{yeni_rozet(it["Hisse"])}<div class="sub">İlk: {it.get("İlk Tespit", tr_time)}</div></td>'
                 f'<td class="num">{fiyat_15m_html(it["Hisse"], it["Fiyat"], it.get("İlk Tespit", tr_time))}</td>'
                 f'<td class="num {"dist-pos" if it["Uzaklık"]>=0 else "dist-neg"}">{it["Uzaklık"]:+.2f}%</td></tr>'
                 for it in items_sorted
@@ -2130,9 +2318,9 @@ def build_full_html(
             s_stop = f"{row['Sayım Stop Alt']:.2f} ₺" if pd.notna(row["Sayım Stop Alt"]) else "—"
             ilk_td = row.get("İlk Tespit", tr_time)
             td_rows += f"""
-            <tr>
+            <tr data-sym="{row['Hisse']}">
               <td class="sub">{idx+1}</td>
-              <td>{make_tv_link(row['Hisse'], tf_code)}</td>
+              <td>{make_tv_link(row['Hisse'], tf_code)}{yeni_rozet(row['Hisse'])}</td>
               <td><span class="badge {p_cls}">{row['Periyot']}</span></td>
               <td><span class="badge {s_cls}">{row['Sinyal']}</span></td>
               <td class="num price">{fiyat_15m_html(row['Hisse'], row['Son Fiyat'], ilk_td)}</td>
@@ -2170,11 +2358,11 @@ def build_full_html(
             hx_html = f'<span class="vol-hi">🔥 {hx:.1f}x</span>' if hx >= 1.5 else f'<span class="sub">{hx:.1f}x ort.</span>'
 
             ek_rows += f"""
-            <tr class="{'row-gold' if r['_adet']>=2 else ''}"
+            <tr class="{'row-gold' if r['_adet']>=2 else ''}" data-sym="{r['SEMBOL']}"
                 data-pb="{1 if r['_pb'] else 0}" data-sqz="{1 if r['_sqz'] else 0}"
                 data-rs="{1 if r['_rs'] else 0}" data-div="{1 if r['_div'] else 0}"
                 data-multi="{1 if r['_adet']>=2 else 0}">
-              <td>{make_tv_link(r['SEMBOL'], '240')} {ana_tag}<div class="sub">İlk: {r['MUM ZAMANI']}</div></td>
+              <td>{make_tv_link(r['SEMBOL'], '240')} {ana_tag}{yeni_rozet(r['SEMBOL'])}<div class="sub">İlk: {r['MUM ZAMANI']} {sektor_etiket(r['SEMBOL'])}</div></td>
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{' '.join(roz)}</div></td>
               <td class="num price">{fiyat_15m_html(r['SEMBOL'], r['FIYAT'], str(r['MUM ZAMANI']))}</td>
               <td class="num" style="font-weight:600;">{r['KRITIK SEVIYE']}</td>
@@ -2228,11 +2416,13 @@ def build_full_html(
                 fk_t5 = (it["FIYAT"] / ilk_f - 1.0) * 100.0
                 ilk_fark_html = f' <span class="{"dist-pos" if fk_t5 >= 0 else "dist-neg"}">({fk_t5:+.1f}%)</span>'
             top5_cards_html += f"""
-            <div class="t5-card">
+            <div class="t5-card" data-sym="{it['SEMBOL']}" data-entry="{it['FIYAT']}" data-stop="{it['STOP_FIYAT']}" data-target="{it['HEDEF_FIYAT']}">
               <div class="t5-top">
                 <div class="t5-left">
                   <span class="t5-rank">#{sira}</span>
                   {make_tv_link(it['SEMBOL'], 'D', 't5-sym')}
+                  {sektor_etiket(it['SEMBOL'])}
+                  {yeni_rozet(it['SEMBOL'])}
                   <span class="t5-price mono" title="{s15_tip}">{it['FIYAT']:.2f} ₺</span>
                   {gp_badge}
                   <span class="t5-first">İlk Tespit ({it['MUM']}): <b class="mono">{ilk_f:.2f} ₺</b>{ilk_fark_html}</span>
@@ -2253,6 +2443,7 @@ def build_full_html(
                 <div><span>🎯 Stop / Hedef:</span> <b>{it['STOP_FIYAT']:.2f}</b> ({it['STOP_YUZDE']:.1f}%) → <b>{it['HEDEF_FIYAT']:.2f}</b> (+{it['HEDEF_YUZDE']:.1f}% · {it['RR']}R)</div>
                 <div><span>📊 RSI / Hacim / RS:</span> <b>{rsi_txt}</b> · {it['HACIM_X']:.1f}x ({it['HACIM_M']:.1f}M ₺) · RS {it['RS_FARK']:+.1f}%</div>
               </div>
+              <div class="t5-pos-bar">🧮 <b>Pozisyon Planı:</b> <span class="pos-calc mono">hesaplanıyor...</span></div>
               <div class="t5-groups">{g_pills} <span class="sub" style="margin-left:6px;">{" · ".join(it['STRATEJILER'])}</span></div>
               <div class="t5-comment">💡 <b>Özet:</b> {arti_str}</div>
               {uyari_html}
@@ -2262,6 +2453,42 @@ def build_full_html(
             top5_cards_html = '<div class="empty">🛡️ BIST 100 Savunma Modunda: Endeksten güçlü ayrışan (RS ≥ +%4 ve Skor ≥ 75) hisse çıkmadığı için Top 5 koruma amaçlı boş bırakıldı.</div>'
         else:
             top5_cards_html = '<div class="empty">🧠 Şu an veto kapılarından geçen puanlanabilir sinyal bulunamadı.</div>'
+
+    # Veto Cekmecesi (Endeks / Direnc / Tavan vetosuna takilan en yuksek puanlilar)
+    veto_drawer_html = ""
+    if veto_adaylar:
+        v_rows = ""
+        for vi, va in enumerate(veto_adaylar, start=1):
+            v_gp = va.get("GUNLUK_PCT")
+            v_gp_h = f' <span class="{"dist-pos" if v_gp>=0 else "dist-neg"}">({v_gp:+.1f}%)</span>' if v_gp is not None else ""
+            v_sk = f"{va['SKOR']}/100" if va["SKOR"] > 0 else "—"
+            v_rows += f"""
+            <tr data-sym="{va['SEMBOL']}">
+              <td class="sub">{vi}</td>
+              <td>{make_tv_link(va['SEMBOL'])} {sektor_etiket(va['SEMBOL'])}</td>
+              <td class="num"><b>{v_sk}</b></td>
+              <td class="num">{va['FIYAT']:.2f} ₺{v_gp_h}</td>
+              <td class="num {'dist-pos' if va['RS_FARK']>=0 else 'dist-neg'}">{va['RS_FARK']:+.1f}%</td>
+              <td style="color:#fbbf24;font-size:12px;">{va['SEBEP']}</td>
+              <td class="sub">{va['GRUP_STR']}</td>
+            </tr>"""
+        veto_drawer_html = f"""
+        <details class="veto-drawer">
+          <summary>🛡️ Veto Çekmecesi — Endeks / Direnç / Tavan Vetosuna Takılan En Yüksek Puanlı {len(veto_adaylar)} Aday (görmek için tıkla)</summary>
+          <div class="twrap" style="margin-top:10px;"><table class="tbl">
+            <thead><tr>
+              <th>#</th><th>HİSSE</th><th class="num">SKOR</th><th class="num">15DK FİYAT</th>
+              <th class="num">XU100 RS</th><th>VETO SEBEBİ</th><th>GRUPLAR</th>
+            </tr></thead><tbody>{v_rows}</tbody></table></div>
+        </details>"""
+
+    # Panel bazli TV kopyalama sembol listeleri
+    btn_tv_ortak = tv_copy_btn([x["SEMBOL"] for x in ortak_list])
+    btn_tv_dk = tv_copy_btn([it["Hisse"] for tf in ("1S", "4S", "GÜNLÜK", "HAFTALIK") for it in dk_results.get(tf, [])])
+    btn_tv_ana = tv_copy_btn(ana_df["SEMBOL"].tolist() if not ana_df.empty else [])
+    btn_tv_td = tv_copy_btn([r["Hisse"] for r in td_sonuclar])
+    btn_tv_karma = tv_copy_btn(ek_df["SEMBOL"].tolist() if not ek_df.empty else [])
+    btn_tv_top5 = tv_copy_btn([x["SEMBOL"] for x in top5_list])
 
     seans_rozet = '<span class="live-pill live-on">● SEANS AÇIK</span>' if seans_acik else '<span class="live-pill live-off">🌙 SEANS KAPALI</span>'
     uyari = '<div class="warn">⚠ TradingView listesi alınamadığı için 55 hisseli yedek liste tarandı.</div>' if yedek_mi else ""
@@ -2467,7 +2694,117 @@ def build_full_html(
     .mkt-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 9px; margin-bottom: 12px; }}
     .mkt-box {{ background: #070709; border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; font-size: 12px; }}
     .mkt-box span {{ display: block; font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 2px; }}
-    .mkt-box b {{ font-family: "JetBrains Mono", monospace; font-size: 12.5px; color: #fafafa; }}
+    .mkt-box b {{ font-family: "JetBrains Mono", monospace; font-size: 12.5px; color: #fafafa; white-space: nowrap; }}
+    .mkt-breadth {{
+      margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 7px; font-size: 12px;
+    }}
+    .mkt-b-row, .mkt-sec-row {{ display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }}
+    .mkt-blbl {{ font-size: 11px; font-weight: 700; color: var(--text-2); margin-right: 2px; }}
+    .b-chip {{ background: #070709; border: 1px solid var(--border); border-radius: 8px; padding: 3px 9px; font-size: 11.5px; color: #d4d4d8; }}
+    .sec-pill {{ background: rgba(255,255,255,.04); border: 1px solid var(--border); border-radius: 999px; padding: 2px 9px; font-size: 11px; color: #d4d4d8; }}
+    .sec-pill b {{ color: var(--cyan); font-family: "JetBrains Mono", monospace; margin-left: 3px; }}
+    .sec-tag {{ display: inline-block; font-size: 10px; color: var(--text-2); background: rgba(255,255,255,.05); border: 1px solid var(--border); padding: 1px 6px; border-radius: 5px; margin-left: 4px; vertical-align: middle; }}
+    .badge-new {{ display: inline-block; font-size: 9.5px; font-weight: 800; color: #052e16; background: #34d399; padding: 1px 6px; border-radius: 5px; margin-left: 4px; vertical-align: middle; letter-spacing: .03em; }}
+    .sym-wrap {{ display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }}
+    .star-btn, .chart-btn {{
+      background: transparent; border: none; padding: 0 2px; cursor: pointer;
+      font-size: 13px; line-height: 1; color: var(--muted); transition: transform .12s ease, color .12s ease;
+    }}
+    .star-btn:hover, .chart-btn:hover {{ transform: scale(1.18); color: #fafafa; }}
+    .star-btn.fav-on {{ color: #fbbf24; }}
+    .search-box {{
+      display: inline-flex; align-items: center; gap: 6px;
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 999px; padding: 4px 11px;
+    }}
+    .search-box:focus-within {{ border-color: var(--cyan); }}
+    .search-box input {{
+      background: transparent; border: none; outline: none; color: #fafafa;
+      font-size: 12px; width: 125px; font-family: "Inter", sans-serif;
+    }}
+    .search-box input::placeholder {{ color: var(--muted); }}
+    .search-clr {{ background: transparent; border: none; color: var(--muted); cursor: pointer; font-size: 12px; display: none; padding: 0 2px; }}
+    .phdr-right {{ display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }}
+    .copy-btn {{
+      background: var(--surface-2); color: #d4d4d8; border: 1px solid var(--border);
+      border-radius: 8px; padding: 5px 10px; font-size: 11.5px; font-weight: 600;
+      cursor: pointer; transition: all .14s ease; white-space: nowrap;
+    }}
+    .copy-btn:hover {{ background: #fafafa; color: #050507; border-color: #fafafa; }}
+    .copy-btn.copied {{ background: #10b981; color: #041d12; border-color: #10b981; }}
+    .delta-bar {{
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 14px; padding: 13px 18px; display: flex; flex-direction: column; gap: 9px;
+    }}
+    .delta-line {{ display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }}
+    .delta-lbl {{ font-size: 12px; font-weight: 700; }}
+    .delta-chips {{ display: flex; flex-wrap: wrap; gap: 6px; }}
+    .delta-chip {{ background: #070709; border: 1px solid rgba(16,185,129,.32); border-radius: 8px; padding: 3px 8px; font-size: 12px; }}
+    .drop-details summary {{ cursor: pointer; font-size: 12px; color: #fb7185; font-weight: 600; list-style: none; }}
+    .drop-details summary::-webkit-details-marker {{ display: none; }}
+    .drop-list {{ margin-top: 7px; font-size: 12px; color: var(--text-2); line-height: 1.7; }}
+    .drop-link {{ color: #a1a1aa; text-decoration: none; font-weight: 600; }}
+    .drop-link:hover {{ color: #fb7185; text-decoration: underline; }}
+    .fav-bar {{
+      display: none; background: linear-gradient(90deg, rgba(245,158,11,.08) 0%, var(--surface) 45%);
+      border: 1px solid rgba(245,158,11,.32); border-radius: 14px; padding: 12px 18px;
+    }}
+    .fav-hdr {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }}
+    .fav-grid {{ display: flex; flex-wrap: wrap; gap: 7px; }}
+    .fav-chip {{
+      display: inline-flex; align-items: center; gap: 6px;
+      background: #070709; border: 1px solid rgba(245,158,11,.3); border-radius: 8px; padding: 4px 10px; font-size: 12px;
+    }}
+    .risk-box {{
+      display: inline-flex; align-items: center; gap: 6px;
+      background: #070709; border: 1px solid rgba(34,211,238,.35); border-radius: 9px; padding: 4px 10px; font-size: 12px; color: #d4d4d8;
+    }}
+    .risk-box input {{
+      width: 78px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
+      color: var(--cyan); font-family: "JetBrains Mono", monospace; font-weight: 700; font-size: 12.5px; padding: 3px 6px; text-align: right; outline: none;
+    }}
+    .risk-box input:focus {{ border-color: var(--cyan); }}
+    .t5-pos-bar {{
+      font-size: 12px; color: #d4d4d8; background: rgba(34,211,238,.06);
+      border: 1px solid rgba(34,211,238,.22); border-radius: 8px; padding: 6px 11px; margin-bottom: 9px;
+    }}
+    .veto-drawer {{
+      margin-top: 14px; background: #070709; border: 1px solid var(--border);
+      border-radius: 12px; padding: 11px 14px;
+    }}
+    .veto-drawer summary {{ cursor: pointer; font-size: 12.5px; font-weight: 700; color: #fbbf24; }}
+    .tbl thead th {{ cursor: pointer; user-select: none; }}
+    .tbl thead th:hover {{ color: #fafafa; }}
+    .tbl thead th.sort-asc::after {{ content: " ▲"; color: var(--cyan); }}
+    .tbl thead th.sort-desc::after {{ content: " ▼"; color: var(--cyan); }}
+    .chart-modal {{
+      display: none; position: fixed; inset: 0; z-index: 200;
+      background: rgba(0,0,0,.82); backdrop-filter: blur(8px);
+      align-items: center; justify-content: center; padding: 16px;
+    }}
+    .chart-modal.open {{ display: flex; }}
+    .chart-box {{
+      width: min(1060px, 96vw); height: min(680px, 88vh);
+      background: #0a0a0d; border: 1px solid var(--border-hi); border-radius: 16px;
+      overflow: hidden; display: flex; flex-direction: column;
+      box-shadow: 0 24px 64px rgba(0,0,0,.85);
+    }}
+    .chart-hdr {{
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
+      padding: 11px 16px; background: #111116; border-bottom: 1px solid var(--border);
+    }}
+    .chart-tfs {{ display: flex; gap: 5px; }}
+    .tf-btn {{
+      background: #18181f; color: #a1a1aa; border: 1px solid var(--border);
+      border-radius: 7px; padding: 4px 10px; font-size: 11.5px; font-weight: 700; cursor: pointer;
+    }}
+    .tf-btn.active {{ background: var(--cyan); color: #050507; border-color: var(--cyan); }}
+    .chart-close {{
+      background: rgba(244,63,94,.16); color: #fb7185; border: 1px solid rgba(244,63,94,.38);
+      border-radius: 8px; padding: 4px 11px; font-size: 12px; font-weight: 700; cursor: pointer;
+    }}
+    .chart-frame {{ flex: 1; width: 100%; border: 0; background: #0a0a0d; }}
     .footer {{ text-align: center; font-size: 11.5px; color: var(--muted); padding-top: 8px; }}
   </style>
 </head>
@@ -2479,6 +2816,11 @@ def build_full_html(
         <span style="font-size:12px;font-weight:500;color:#94a3b8;">🕒 {tr_time} (30 dk otomatik)</span>
       </div>
       <div class="nav">
+        <div class="search-box">
+          <span style="font-size:11px;color:var(--muted);">🔍</span>
+          <input type="text" id="symSearch" placeholder="Hisse ara..." oninput="applySearch()" />
+          <button type="button" id="symClr" class="search-clr" onclick="clearSearch()">✕</button>
+        </div>
         <a href="#ortak" class="nav-gold">⭐ Ortak ({ortak_n})</a>
         <a href="#dusen">📊 Düşen Kırılımı ({dk_toplam_hits})</a>
         <a href="#ana">🚀 Dip &amp; EMA ({ana_n})</a>
@@ -2512,15 +2854,33 @@ def build_full_html(
         <div class="mkt-box"><span>⚡ MACD / RSI (1G)</span><b>{xu100_info['macd']} · RSI {xu100_info['rsi'] if xu100_info['rsi'] is not None else '—'}</b></div>
         <div class="mkt-box"><span>📐 ADX / ATR (1G)</span><b>ADX {xu100_info['adx']} · ATR %{xu100_info['atr_pct'] if xu100_info['atr_pct'] is not None else '—'}</b></div>
       </div>
-      <div style="font-size:12.5px;color:#e2e8f0;margin-bottom:3px;">📊 <b>Teknik Durum:</b> {xu100_info['yorum']}</div>
-      <div style="font-size:12px;color:#94a3b8;">🧭 <b>Strateji Notu:</b> {xu100_info['tavsiye']}</div>
+      <div style="font-size:12.5px;color:#e4e4e7;margin-bottom:3px;">📊 <b>Teknik Durum:</b> {xu100_info['yorum']}</div>
+      <div style="font-size:12px;color:var(--text-2);">🧭 <b>Strateji Notu:</b> {xu100_info['tavsiye']}</div>
+      {breadth_html}
     </section>
+
+    <!-- KİŞİSEL İZLEME LİSTEM (LOCALSTORAGE) -->
+    <section class="fav-bar" id="favBar">
+      <div class="fav-hdr">
+        <span style="font-size:13px;font-weight:800;color:#fbbf24;">⭐ KİŞİSEL İZLEME LİSTEM (<span id="favCount">0</span>)</span>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="copy-btn" onclick="copyFavs(this)">📋 TV Kopyala</button>
+          <button type="button" class="copy-btn" onclick="clearFavs()">Temizle</button>
+        </div>
+      </div>
+      <div class="fav-grid" id="favGrid"></div>
+    </section>
+
+    {delta_html}
 
     <!-- 0) ORTAK ÇIKANLAR (TÜM TARAMALARIN KESİŞİMİ) -->
     <section class="panel panel-gold" id="ortak">
       <div class="phdr">
-        <div class="ptitle" style="color:#fcd34d;">⭐ ORTAK ÇIKANLAR (TÜM TARAMALARIN KESİŞİMİ)</div>
-        <div class="pmeta">En az 2 farklı tarama grubunda birden sinyal veren hisseler · 3+ Grup: <b>{ortak_3plus}</b> · 1A &gt;%{MAKS_AYLIK_GETIRI_YUZDE:g} Elenen: <b>{elenen_aylik_30}</b></div>
+        <div class="ptitle" style="color:#fbbf24;">⭐ ORTAK ÇIKANLAR (TÜM TARAMALARIN KESİŞİMİ)</div>
+        <div class="phdr-right">
+          <div class="pmeta">En az 2 farklı tarama grubunda birden sinyal veren hisseler · 3+ Grup: <b>{ortak_3plus}</b> · 1A &gt;%{MAKS_AYLIK_GETIRI_YUZDE:g} Elenen: <b>{elenen_aylik_30}</b></div>
+          {btn_tv_ortak}
+        </div>
       </div>
       {ortak_tablo}
     </section>
@@ -2529,7 +2889,10 @@ def build_full_html(
     <section class="panel" id="dusen">
       <div class="phdr">
         <div class="ptitle">📊 BIST DÜŞEN KIRILIMI TARAMA PANELİ</div>
-        <div class="pmeta">Retest: {"Açık" if INCLUDE_RETEST else "Kapalı"} · ADJ: {"Açık" if USE_DIV_ADJ else "Kapalı"} · Maks. Uzaklık: ±{MAX_DIST}%</div>
+        <div class="phdr-right">
+          <div class="pmeta">Retest: {"Açık" if INCLUDE_RETEST else "Kapalı"} · ADJ: {"Açık" if USE_DIV_ADJ else "Kapalı"} · Maks. Uzaklık: ±{MAX_DIST}%</div>
+          {btn_tv_dk}
+        </div>
       </div>
       {multi_html}
       <div class="dk-grid">
@@ -2544,7 +2907,10 @@ def build_full_html(
     <section class="panel" id="ana">
       <div class="phdr">
         <div class="ptitle">🚀 ANA TARAMA: DİP TARAMA &amp; EMA SIKIŞMA (4 SAAT)</div>
-        <div class="pmeta">Taranan: {toplam_hisse} Hisse · Süre: {gecen_sure:.1f} sn · XU100 (20B): {xu100_20b:+.1f}%</div>
+        <div class="phdr-right">
+          <div class="pmeta">Taranan: {toplam_hisse} Hisse · Süre: {gecen_sure:.1f} sn · XU100 (20B): {xu100_20b:+.1f}%</div>
+          {btn_tv_ana}
+        </div>
       </div>
       <div class="kpis">
         <div class="kpi"><div class="kl">Ana Sinyal</div><div class="kv">{ana_n}</div></div>
@@ -2560,7 +2926,10 @@ def build_full_html(
     <section class="panel" id="td">
       <div class="phdr">
         <div class="ptitle">🎯 TD SEQUENTIAL BIST TARAMA SONUÇLARI</div>
-        <div class="pmeta">Kriter: T-AL &amp; 9-13-9 İdeal Alış · Recycle: {"Açık" if USE_RECYCLE else "Kapalı"} · Tamamlanan Günlük: {tamamlanan_gun}</div>
+        <div class="phdr-right">
+          <div class="pmeta">Kriter: T-AL &amp; 9-13-9 İdeal Alış · Recycle: {"Açık" if USE_RECYCLE else "Kapalı"} · Tamamlanan Günlük: {tamamlanan_gun}</div>
+          {btn_tv_td}
+        </div>
       </div>
       <div class="kpis">
         <div class="kpi"><div class="kl">Günlük Veri</div><div class="kv">{td_ok_1d}/{toplam_hisse}</div></div>
@@ -2583,7 +2952,10 @@ def build_full_html(
     <section class="panel" id="karma">
       <div class="phdr">
         <div class="ptitle">🧪 KARMA TARAMA (4 SAAT)</div>
-        <div class="pmeta">Trend Pullback · TTM Squeeze · Lider Hisse (RS) · Akıllı Dip (Hacim + Kapanış Gücü + 1A ≤%30 Filtreli)</div>
+        <div class="phdr-right">
+          <div class="pmeta">Trend Pullback · TTM Squeeze · Lider Hisse (RS) · Akıllı Dip (Hacim + Kapanış Gücü + 1A ≤%30 Filtreli)</div>
+          {btn_tv_karma}
+        </div>
       </div>
       <div class="kpis">
         <div class="kpi"><div class="kl">Toplam Aday</div><div class="kv">{ek_n}</div></div>
@@ -2599,10 +2971,20 @@ def build_full_html(
     <!-- 5) EN ALTTA: PRO v3 MTF AKILLI TOP 5 SKORLAMA & VETO MOTORU -->
     <section class="panel panel-ai" id="top5">
       <div class="phdr">
-        <div class="ptitle" style="color:#38bdf8;">🧠 EN MANTIKLI TOP 5 · PRO v3 SENTEZ (VETO KİLİTLİ)</div>
-        <div class="pmeta">Ana Trend (18) · ATR Giriş (20) · Supertrend (12) · Momentum/Uyumsuzluk (14) · ADX/R:R (12) · RVOL/Onay (12) · XU100 RS (12) · Veto Elenen: <b>Likidite {veto_ozet['likidite']} · Direnç {veto_ozet['direnc']} · Endeks {veto_ozet['endeks']}</b></div>
+        <div>
+          <div class="ptitle" style="color:var(--cyan);">🧠 EN MANTIKLI TOP 5 · PRO v3 SENTEZ (VETO KİLİTLİ)</div>
+          <div class="pmeta" style="margin-top:4px;">Ana Trend (18) · ATR Giriş (20) · Supertrend (12) · Momentum (14) · ADX/R:R (12) · RVOL/Onay (12) · XU100 RS (12) · Veto: <b>Likidite {veto_ozet['likidite']} · Direnç {veto_ozet['direnc']} · Tavan {veto_ozet['tavan']} · Endeks {veto_ozet['endeks']}</b></div>
+        </div>
+        <div class="phdr-right">
+          <div class="risk-box">
+            <span>🧮 İşlem Riski (₺):</span>
+            <input type="number" id="riskInput" value="2000" min="100" step="250" oninput="calcPositions()" />
+          </div>
+          {btn_tv_top5}
+        </div>
       </div>
       <div class="t5-grid">{top5_cards_html}</div>
+      {veto_drawer_html}
     </section>
 
     <!-- 6) GOOGLE E-TABLO PERFORMANS TAKİP BUTONU -->
@@ -2623,32 +3005,249 @@ def build_full_html(
     </div>
   </div>
 
+  <!-- SAYFA İÇİ HIZLI TRADINGVIEW GRAFİK MODALI -->
+  <div class="chart-modal" id="chartModal" onclick="if(event.target===this)closeChart()">
+    <div class="chart-box">
+      <div class="chart-hdr">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <b id="chartTitle" style="font-size:15px;color:#ffffff;">BIST:THYAO</b>
+          <div class="chart-tfs">
+            <button type="button" class="tf-btn" data-tf="60" onclick="setChartTF('60')">1S</button>
+            <button type="button" class="tf-btn" data-tf="240" onclick="setChartTF('240')">4S</button>
+            <button type="button" class="tf-btn active" data-tf="D" onclick="setChartTF('D')">1G</button>
+            <button type="button" class="tf-btn" data-tf="W" onclick="setChartTF('W')">1H</button>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <a id="chartExtLink" href="#" target="_blank" rel="noopener noreferrer" class="copy-btn" style="text-decoration:none;">TradingView'da Aç ↗</a>
+          <button type="button" class="chart-close" onclick="closeChart()">✕ Kapat</button>
+        </div>
+      </div>
+      <iframe id="chartFrame" class="chart-frame" loading="lazy"></iframe>
+    </div>
+  </div>
+
   <script>
+    window.FPRO_PRICES = {fpro_prices_js};
+    var _anaMode = 'all', _ekMode = 'all', _curChartSym = '', _curChartTF = 'D';
+
     function fAna(mode, btn) {{
+      _anaMode = mode;
       document.querySelectorAll('#aflt .fbtn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
-      document.querySelectorAll('#atbl tbody tr').forEach(tr => {{
-        var ok = true;
-        if (mode === 'combo') ok = tr.dataset.combo === '1';
-        else if (mode === 'dip') ok = tr.dataset.dip === '1';
-        else if (mode === 'ema') ok = tr.dataset.ema === '1';
-        else if (mode === 'new') ok = tr.dataset.new === '1';
-        tr.style.display = ok ? '' : 'none';
-      }});
+      applySearch();
     }}
     function fEk(mode, btn) {{
+      _ekMode = mode;
       document.querySelectorAll('#eflt .fbtn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
-      document.querySelectorAll('#etbl tbody tr').forEach(tr => {{
+      applySearch();
+    }}
+
+    function applySearch() {{
+      var inp = document.getElementById('symSearch');
+      var q = inp ? inp.value.trim().toUpperCase() : '';
+      var clr = document.getElementById('symClr');
+      if (clr) clr.style.display = q ? 'inline' : 'none';
+
+      document.querySelectorAll('#atbl tbody tr[data-sym]').forEach(tr => {{
         var ok = true;
-        if (mode === 'pb') ok = tr.dataset.pb === '1';
-        else if (mode === 'sqz') ok = tr.dataset.sqz === '1';
-        else if (mode === 'rs') ok = tr.dataset.rs === '1';
-        else if (mode === 'div') ok = tr.dataset.div === '1';
-        else if (mode === 'multi') ok = tr.dataset.multi === '1';
+        if (_anaMode === 'combo') ok = tr.dataset.combo === '1';
+        else if (_anaMode === 'dip') ok = tr.dataset.dip === '1';
+        else if (_anaMode === 'ema') ok = tr.dataset.ema === '1';
+        else if (_anaMode === 'new') ok = tr.dataset.new === '1';
+        if (q && tr.dataset.sym.indexOf(q) === -1) ok = false;
         tr.style.display = ok ? '' : 'none';
       }});
+
+      document.querySelectorAll('#etbl tbody tr[data-sym]').forEach(tr => {{
+        var ok = true;
+        if (_ekMode === 'pb') ok = tr.dataset.pb === '1';
+        else if (_ekMode === 'sqz') ok = tr.dataset.sqz === '1';
+        else if (_ekMode === 'rs') ok = tr.dataset.rs === '1';
+        else if (_ekMode === 'div') ok = tr.dataset.div === '1';
+        else if (_ekMode === 'multi') ok = tr.dataset.multi === '1';
+        if (q && tr.dataset.sym.indexOf(q) === -1) ok = false;
+        tr.style.display = ok ? '' : 'none';
+      }});
+
+      document.querySelectorAll('tr[data-sym]:not(#atbl tr):not(#etbl tr), .multi-chip[data-sym], .t5-card[data-sym]').forEach(el => {{
+        el.style.display = (!q || el.dataset.sym.indexOf(q) !== -1) ? '' : 'none';
+      }});
     }}
+    function clearSearch() {{
+      var inp = document.getElementById('symSearch');
+      if (inp) {{ inp.value = ''; applySearch(); inp.focus(); }}
+    }}
+
+    function copyTV(btn, txt) {{
+      if (!txt) return;
+      var done = function() {{
+        var orig = btn.dataset.orig || btn.textContent;
+        btn.dataset.orig = orig;
+        btn.classList.add('copied');
+        btn.textContent = '✅ Kopyalandı!';
+        setTimeout(function() {{ btn.classList.remove('copied'); btn.textContent = orig; }}, 1800);
+      }};
+      if (navigator.clipboard && navigator.clipboard.writeText) {{
+        navigator.clipboard.writeText(txt).then(done).catch(function() {{ fallbackCopy(txt, done); }});
+      }} else {{
+        fallbackCopy(txt, done);
+      }}
+    }}
+    function fallbackCopy(txt, cb) {{
+      var ta = document.createElement('textarea');
+      ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try {{ document.execCommand('copy'); }} catch (e) {{}}
+      document.body.removeChild(ta); cb();
+    }}
+
+    // --- KİŞİSEL İZLEME LİSTEM (LOCALSTORAGE) ---
+    function getFavs() {{
+      try {{ return JSON.parse(localStorage.getItem('fatherpro_favs') || '[]'); }} catch (e) {{ return []; }}
+    }}
+    function saveFavs(arr) {{
+      try {{ localStorage.setItem('fatherpro_favs', JSON.stringify(arr)); }} catch (e) {{}}
+    }}
+    function toggleFav(sym) {{
+      var favs = getFavs();
+      var idx = favs.indexOf(sym);
+      if (idx >= 0) favs.splice(idx, 1); else favs.push(sym);
+      saveFavs(favs);
+      renderFavs();
+    }}
+    function clearFavs() {{ saveFavs([]); renderFavs(); }}
+    function copyFavs(btn) {{
+      var favs = getFavs();
+      if (favs.length) copyTV(btn, favs.map(function(s) {{ return 'BIST:' + s; }}).join(','));
+    }}
+    function renderFavs() {{
+      var favs = getFavs();
+      document.querySelectorAll('.star-btn[data-star]').forEach(function(b) {{
+        var on = favs.indexOf(b.dataset.star) >= 0;
+        b.classList.toggle('fav-on', on);
+        b.textContent = on ? '★' : '☆';
+      }});
+      var bar = document.getElementById('favBar');
+      var grid = document.getElementById('favGrid');
+      var cnt = document.getElementById('favCount');
+      if (!bar || !grid) return;
+      if (cnt) cnt.textContent = favs.length;
+      if (!favs.length) {{ bar.style.display = 'none'; grid.innerHTML = ''; return; }}
+      bar.style.display = 'block';
+      grid.innerHTML = favs.map(function(s) {{
+        var info = (window.FPRO_PRICES || {{}})[s];
+        var pTxt = info ? (' <span class="mono" style="color:#fafafa;">' + info.f.toFixed(2) + ' ₺</span>') : '';
+        var pctTxt = (info && info.p !== null && info.p !== undefined)
+          ? (' <span class="' + (info.p >= 0 ? 'dist-pos' : 'dist-neg') + '">(' + (info.p >= 0 ? '+' : '') + info.p.toFixed(2) + '%)</span>')
+          : '';
+        return '<div class="fav-chip">'
+          + '<a href="https://tr.tradingview.com/chart/?symbol=BIST:' + s + '&interval=D" target="_blank" rel="noopener noreferrer" class="sym-link">' + s + ' ↗</a>'
+          + '<button type="button" class="chart-btn" onclick="openChart(\\'' + s + '\\')" title="Hızlı grafik">📈</button>'
+          + pTxt + pctTxt
+          + '<button type="button" class="star-btn fav-on" onclick="toggleFav(\\'' + s + '\\')" title="Çıkar">✕</button>'
+          + '</div>';
+      }}).join('');
+    }}
+
+    // --- TOP 5 OTOMATİK LOT & RİSK HESAPLAYICI ---
+    function calcPositions() {{
+      var inp = document.getElementById('riskInput');
+      var risk = inp ? parseFloat(inp.value) : 2000;
+      if (!isFinite(risk) || risk <= 0) risk = 2000;
+      try {{ localStorage.setItem('fatherpro_risk', String(risk)); }} catch (e) {{}}
+      document.querySelectorAll('.t5-card[data-entry]').forEach(function(card) {{
+        var entry = parseFloat(card.dataset.entry);
+        var stop = parseFloat(card.dataset.stop);
+        var target = parseFloat(card.dataset.target);
+        var out = card.querySelector('.pos-calc');
+        if (!out || !isFinite(entry) || !isFinite(stop) || entry <= stop) return;
+        var riskPerShare = entry - stop;
+        var lot = Math.max(1, Math.floor(risk / riskPerShare));
+        var tutar = lot * entry;
+        var gercekRisk = lot * riskPerShare;
+        var hedefKar = isFinite(target) && target > entry ? lot * (target - entry) : 0;
+        var fmt = function(n) {{ return Math.round(n).toLocaleString('tr-TR'); }};
+        out.innerHTML = '<b style="color:#22d3ee;">' + fmt(lot) + ' Lot</b> · Tutar: <b>' + fmt(tutar) + ' ₺</b> · Stop Riski: <span class="dist-neg">-' + fmt(gercekRisk) + ' ₺</span> · Hedef Kâr: <span class="dist-pos">+' + fmt(hedefKar) + ' ₺</span>';
+      }});
+    }}
+
+    // --- SAYFA İÇİ HIZLI TRADINGVIEW GRAFİK MODALI ---
+    function loadChartFrame() {{
+      if (!_curChartSym) return;
+      var fr = document.getElementById('chartFrame');
+      var ext = document.getElementById('chartExtLink');
+      var ttl = document.getElementById('chartTitle');
+      if (ttl) ttl.textContent = 'BIST:' + _curChartSym + ' (' + (_curChartTF === 'D' ? 'Günlük' : _curChartTF === 'W' ? 'Haftalık' : _curChartTF === '240' ? '4 Saatlik' : '1 Saatlik') + ')';
+      if (ext) ext.href = 'https://tr.tradingview.com/chart/?symbol=BIST:' + _curChartSym + '&interval=' + _curChartTF;
+      if (fr) fr.src = 'https://s.tradingview.com/widgetembed/?symbol=BIST%3A' + encodeURIComponent(_curChartSym) + '&interval=' + _curChartTF + '&theme=dark&style=1&locale=tr&hide_side_toolbar=0&allow_symbol_change=1&studies=%5B%22MASimple%40tv-basicstudies%22%2C%22RSI%40tv-basicstudies%22%5D';
+      document.querySelectorAll('.tf-btn').forEach(function(b) {{ b.classList.toggle('active', b.dataset.tf === _curChartTF); }});
+    }}
+    function openChart(sym) {{
+      _curChartSym = sym; _curChartTF = 'D';
+      loadChartFrame();
+      var m = document.getElementById('chartModal');
+      if (m) m.classList.add('open');
+    }}
+    function setChartTF(tf) {{ _curChartTF = tf; loadChartFrame(); }}
+    function closeChart() {{
+      var m = document.getElementById('chartModal');
+      var fr = document.getElementById('chartFrame');
+      if (m) m.classList.remove('open');
+      if (fr) fr.src = 'about:blank';
+    }}
+    document.addEventListener('keydown', function(e) {{
+      if (e.key === 'Escape') closeChart();
+      if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {{
+        e.preventDefault();
+        var s = document.getElementById('symSearch');
+        if (s) s.focus();
+      }}
+    }});
+
+    // --- TABLO KOLON SIRALAMA ---
+    function parseSortVal(txt) {{
+      var t = (txt || '').trim();
+      var firstLine = t.split('\\n')[0];
+      var m = firstLine.match(/[+-]?\\d+(?:[.,]\\d+)?/);
+      if (m && /^[\\s₺%+\\-●◷🔥0-9.,M]+/.test(firstLine)) {{
+        var n = parseFloat(m[0].replace(',', '.'));
+        if (isFinite(n)) return n;
+      }}
+      return firstLine.toLowerCase();
+    }}
+    document.querySelectorAll('.tbl').forEach(function(tbl) {{
+      tbl.querySelectorAll('thead th').forEach(function(th, colIdx) {{
+        th.addEventListener('click', function() {{
+          var tbody = tbl.querySelector('tbody');
+          if (!tbody) return;
+          var rows = Array.from(tbody.querySelectorAll('tr')).filter(function(r) {{ return r.children.length > colIdx; }});
+          if (rows.length < 2) return;
+          var asc = !th.classList.contains('sort-asc');
+          tbl.querySelectorAll('thead th').forEach(function(h) {{ h.classList.remove('sort-asc', 'sort-desc'); }});
+          th.classList.add(asc ? 'sort-asc' : 'sort-desc');
+          rows.sort(function(a, b) {{
+            var va = parseSortVal(a.children[colIdx].innerText);
+            var vb = parseSortVal(b.children[colIdx].innerText);
+            if (typeof va === 'number' && typeof vb === 'number') return asc ? (va - vb) : (vb - va);
+            return asc ? String(va).localeCompare(String(vb), 'tr') : String(vb).localeCompare(String(va), 'tr');
+          }});
+          rows.forEach(function(r) {{ tbody.appendChild(r); }});
+        }});
+      }});
+    }});
+
+    // Sayfa acilisinda kayitli risk ve favorileri yukle
+    (function() {{
+      try {{
+        var savedRisk = localStorage.getItem('fatherpro_risk');
+        var rInp = document.getElementById('riskInput');
+        if (savedRisk && rInp) rInp.value = savedRisk;
+      }} catch (e) {{}}
+      renderFavs();
+      calcPositions();
+    }})();
   </script>
 </body>
 </html>"""

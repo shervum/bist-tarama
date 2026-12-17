@@ -300,11 +300,27 @@ def eksik_gunu_tamamla(df_d, df_h_clean):
         gunluk_h["Volume"] = 0.0
 
     eksik_gunler = gunluk_h[gunluk_h.index > out.index[-1]]
+    guncellendi = False
+
+    # Bugunun mumu df_d'de zaten varsa ama 1h verisi daha tazeyse senkronize et (1G / 4S tutarliligi)
+    son_gun = out.index[-1]
+    if son_gun in gunluk_h.index:
+        gh_son = gunluk_h.loc[son_gun]
+        if np.isfinite(gh_son["High"]) and gh_son["High"] > out.at[son_gun, "High"]:
+            out.at[son_gun, "High"] = float(gh_son["High"])
+        if np.isfinite(gh_son["Low"]) and gh_son["Low"] < out.at[son_gun, "Low"]:
+            out.at[son_gun, "Low"] = float(gh_son["Low"])
+        if np.isfinite(gh_son["Close"]) and gh_son["Close"] > 0:
+            out.at[son_gun, "Close"] = float(gh_son["Close"])
+        if "Volume" in gh_son.index and np.isfinite(gh_son["Volume"]) and gh_son["Volume"] > out.at[son_gun, "Volume"]:
+            out.at[son_gun, "Volume"] = float(gh_son["Volume"])
+        guncellendi = True
+
     if not eksik_gunler.empty:
         out = pd.concat([out, eksik_gunler])
         out = out[~out.index.duplicated(keep="last")].sort_index()
         return out, True
-    return out, False
+    return out, guncellendi
 
 
 def _state_zamani_coz(val) -> datetime:
@@ -920,14 +936,14 @@ def dip_tek_mum(df: pd.DataFrame, idx: int) -> dict:
         return res
     row, prev = df.iloc[idx], df.iloc[idx - 1]
     vals = [
-        float(row["Close"]), float(prev["Close"]),
+        float(row["Open"]), float(row["Close"]), float(prev["Close"]),
         float(row["HizliFibo"]), float(row["AnaFibo"]), float(row["UstFibo"]),
         float(row[f"EMA{DIP_EMA_PERIYOT}"]), float(prev[f"EMA{DIP_EMA_PERIYOT}"]),
         float(row["RSI14"]),
     ]
-    if not all(np.isfinite(v) for v in vals) or min(vals[:7]) <= 0:
+    if not all(np.isfinite(v) for v in vals) or min(vals[:8]) <= 0:
         return res
-    close, prev_close, hf, af, uf, ema_now, ema_prev, rsi = vals
+    op, close, prev_close, hf, af, uf, ema_now, ema_prev, rsi = vals
     fibo_fark = abs(hf - af) / ((hf + af) / 2.0) * 100.0
     ust_uzak = (close - uf) / uf * 100.0
 
@@ -936,12 +952,15 @@ def dip_tek_mum(df: pd.DataFrame, idx: int) -> dict:
         vs = float(row["VolSMA"])
         hacim_ok = np.isfinite(vs) and vs > 0 and float(row["Volume"]) >= vs * ANA_HACIM_CARPANI
 
+    mum_ok = (close > op) or (_mum_kapanis_gucu(row) >= 0.45)
+
     sinyal = (
         (fibo_fark <= DIP_MAKS_FIBO_FARK_YUZDE)
         and (close > uf)
         and (ust_uzak <= DIP_MAKS_FIBO_USTU_YUZDE)
         and (close > ema_now and prev_close <= ema_prev)
         and (DIP_RSI_ALT <= rsi <= DIP_RSI_UST)
+        and mum_ok
         and hacim_ok
     )
     res.update({"Valid": True, "Signal": sinyal, "FiboFark": fibo_fark, "UstUzak": ust_uzak})
@@ -1037,6 +1056,21 @@ def _mum_kapanis_gucu(row) -> float:
     return (c - lo) / (hi - lo)
 
 
+def _efektif_rvol(df: pd.DataFrame) -> float:
+    """Seans ici yarim-mum hacim korlugunu onlemek icin guncel ve tamamlanmis onceki bar RVOL'unun buyugunu dondurur."""
+    r_cur = 0.0
+    r_prev = 0.0
+    if len(df) >= 1:
+        v0, s0 = float(df["Volume"].iloc[-1]), float(df["VolSMA"].iloc[-1])
+        if np.isfinite(v0) and np.isfinite(s0) and s0 > 0:
+            r_cur = v0 / s0
+    if len(df) >= 2:
+        v1, s1 = float(df["Volume"].iloc[-2]), float(df["VolSMA"].iloc[-2])
+        if np.isfinite(v1) and np.isfinite(s1) and s1 > 0:
+            r_prev = v1 / s1
+    return max(r_cur, r_prev)
+
+
 def motor_trend_pullback(df: pd.DataFrame) -> Optional[dict]:
     if len(df) < 60:
         return None
@@ -1058,7 +1092,7 @@ def motor_trend_pullback(df: pd.DataFrame) -> Optional[dict]:
     destek_temas = (son3_low <= e21 * 1.015) and (son3_low >= e55 * 0.99)
     tepki_ok = (c > op) and (c > e21) and ((pc <= pe21 * 1.015) or (lo <= e21 * 1.01))
     kapanis_gucu_ok = _mum_kapanis_gucu(row) >= 0.55
-    hacim_ok = (vol / vsma) >= 0.80
+    hacim_ok = _efektif_rvol(df) >= 0.80
     uzak = (c - e21) / e21 * 100.0
     if trend_ok and destek_temas and tepki_ok and kapanis_gucu_ok and hacim_ok and (0.0 < uzak <= PB_MAKS_EMA21_UZAK_YUZDE) and (45.0 <= rsi <= 65.0) and (rsi > prsi):
         return {"seviye": f"EMA21: {e21:.2f}", "not": f"Güçlü destek tepkisi · +%{uzak:.1f}"}
@@ -1079,7 +1113,7 @@ def motor_ttm_squeeze(df: pd.DataFrame) -> Optional[dict]:
     op, c, sma20, bb_ust, mom, pmom, vol, vsma, e21, e55, rsi = vals
 
     sqz_n = int(df["SQZ_ON"].iloc[-5:].sum())
-    hx = vol / vsma
+    hx = _efektif_rvol(df)
     yapi_ok = (c > e21) and (e21 >= e55 * 0.98) and (50.0 <= rsi <= 68.0) and (_mum_kapanis_gucu(row) >= 0.60)
     if sqz_n >= 2 and yapi_ok and (mom > 0 and mom > pmom) and (c > op and c > sma20 and c >= (sma20 + bb_ust) / 2.0 and c <= bb_ust * 1.03) and hx >= SQZ_MIN_HACIM_ORANI:
         durum = "FIRE" if not bool(row["SQZ_ON"]) else "SIKIŞIK ATAK"
@@ -1104,7 +1138,7 @@ def motor_lider_rs(df: pd.DataFrame, xu100_getiri_20: float) -> Optional[dict]:
 
     rs_fark = ((c / c_20_once - 1.0) * 100.0) - xu100_getiri_20
     uzak = (c - prev_hh) / prev_hh * 100.0
-    hx = vol / vsma
+    hx = _efektif_rvol(df)
     kalite_ok = (rsi <= 72.0) and (_mum_kapanis_gucu(row) >= 0.60)
     if kalite_ok and (c > prev_hh and pc <= prev_hh and 0.0 < uzak <= 4.0) and (c > op and c > e21 > e55) and hx >= RS_MIN_HACIM_ORANI and rs_fark >= RS_MIN_XU100_FARK:
         return {"seviye": f"Direnç: {prev_hh:.2f}", "not": f"{RS_DIRENC_PERIYOT}B Zirve +%{uzak:.1f} · XU100 +{rs_fark:.1f}%"}
@@ -1143,7 +1177,7 @@ def motor_akilli_dip_uyumsuzluk(df: pd.DataFrame) -> Optional[dict]:
 
     uyum_ok = (l2 < l1 * 0.995) and (r2 >= r1 + DIV_MIN_RSI_ARTIS) and (r1 <= 42.0)
     tetik_ok = (c > op) and ((c > e9 and pc <= pe9) or (c > ph)) and (rsi >= prsi + 1.5) and (rsi <= 58.0)
-    kalite_ok = (_mum_kapanis_gucu(row) >= 0.55) and ((vol / vsma) >= 1.0)
+    kalite_ok = (_mum_kapanis_gucu(row) >= 0.55) and (_efektif_rvol(df) >= 1.0)
     if uyum_ok and tetik_ok and kalite_ok:
         return {"seviye": f"Dip2: {l2:.2f}", "not": f"RSI Dip {r1:.0f}→{r2:.0f} · Hacimli dönüş"}
     return None
@@ -1310,6 +1344,7 @@ def check_trend_breakout(df, L, R, include_retest=True):
     if n <= (L + R + 2):
         return None
 
+    opens = df["Open"].values.astype(float)
     highs = df["High"].values.astype(float)
     lows = df["Low"].values.astype(float)
     closes = df["Close"].values.astype(float)
@@ -1337,8 +1372,12 @@ def check_trend_breakout(df, L, R, include_retest=True):
     if proj_min <= 0:
         return None
 
+    rng = highs[-1] - lows[-1]
+    kg = ((closes[-1] - lows[-1]) / rng) if rng > 0 else 0.5
+    retest_tepki_ok = (closes[-1] >= opens[-1]) or (kg >= 0.50)
+
     fresh_bk = (closes[-1] > proj_min and closes[-2] <= prev_proj)
-    retest_bk = include_retest and (closes[-1] >= proj_min and lows[-1] <= proj_min)
+    retest_bk = include_retest and (closes[-1] >= proj_min and lows[-1] <= proj_min) and retest_tepki_ok
 
     if fresh_bk or retest_bk:
         dist_min = ((closes[-1] - proj_min) / proj_min) * 100.0
@@ -1643,7 +1682,15 @@ def main():
         if df_1d is not None and not df_1d.empty:
             df_1d_cache[sym] = df_1d
 
-        # --- PANEL 1 & 4: DİP TARAMA, EMA SIKIŞMA VE EK 4 STRATEJİ (4S) ---
+        # --- PANEL 1 & 4: DİP TARAMA, EMA SIKIŞMA VE KARMA TARAMA (4S + GÜNLÜK) ---
+        ana_var = False
+        pb_res = sqz_res = rs_res = div_res = None
+        k_fiyat = None
+        k_rsi = None
+        k_rs = 0.0
+        k_hx = 0.0
+        k_htl_m = 0.0
+
         if df_4h is not None and len(df_4h) >= min_bar_4h:
             df_ind = tum_indikatorleri_ekle(df_4h)
             cur_row = df_ind.iloc[-1]
@@ -1664,6 +1711,9 @@ def main():
                 c_20_once = float(df_ind["Close"].iloc[-(RS_DIRENC_PERIYOT + 1)])
                 rs_fark = round(((fiyat / c_20_once - 1.0) * 100.0) - xu100_20b, 2) if c_20_once > 0 else 0.0
 
+                k_fiyat, k_rsi, k_rs = fiyat, rsi_val, rs_fark
+                k_hx, k_htl_m = round(_efektif_rvol(df_ind), 2), hacim_tl_m
+
                 # Akilli skorlama icin Tillson T3 (5, 0.7), EMA34, RSI Pozitif Uyumsuzluk ve tamamlanmis bar hacmi
                 if len(df_ind) >= 6:
                     prev_row = df_ind.iloc[-2]
@@ -1672,6 +1722,7 @@ def main():
                     prev_vsma = float(prev_row["VolSMA"]) if np.isfinite(prev_row["VolSMA"]) else 0.0
                     prev_hx = round(prev_vol / prev_vsma, 2) if prev_vsma > 0 else 0.0
                     prev_htl_m = round((float(prev_row["Close"]) * prev_vol) / 1_000_000.0, 2) if np.isfinite(prev_row["Close"]) else 0.0
+                    k_htl_m = max(hacim_tl_m, prev_htl_m)
                     div_var, div_metin = _rsi_pozitif_uyumsuzluk_bul(df_ind)
                     sqz_son5 = int(df_ind["SQZ_ON"].iloc[-5:].sum()) >= 2 if "SQZ_ON" in df_ind.columns else False
                     ema_sik_son3 = bool((df_ind["EMA_SIKISMA_YUZDE"].iloc[-3:] <= 2.5).any()) if "EMA_SIKISMA_YUZDE" in df_ind.columns else False
@@ -1753,40 +1804,51 @@ def main():
                     sqz_res = motor_ttm_squeeze(df_ind)
                     rs_res = motor_lider_rs(df_ind, xu100_20b)
                     div_res = motor_akilli_dip_uyumsuzluk(df_ind)
-                else:
-                    pb_res = sqz_res = rs_res = div_res = None
 
-                vcp_res = motor_gunluk_vcp(df_1d)
-                uclu_res = motor_gunluk_uclu_uyanis(df_1d)
+        # Günlük VCP ve 1G Üçlü Uyanış 4S verisine bağımlı olmadan her hissede çalışır
+        vcp_res = motor_gunluk_vcp(df_1d)
+        uclu_res = motor_gunluk_uclu_uyanis(df_1d)
 
-                bulunanlar = []
-                if pb_res:
-                    bulunanlar.append(("PB", "TREND PULLBACK", pb_res))
-                if sqz_res:
-                    bulunanlar.append(("SQZ", "TTM SQUEEZE", sqz_res))
-                if rs_res:
-                    bulunanlar.append(("RS", "LİDER HİSSE (RS)", rs_res))
-                if div_res:
-                    bulunanlar.append(("DIV", "AKILLI DİP", div_res))
-                if vcp_res:
-                    bulunanlar.append(("VCP", "VCP PATLAMA (1G)", vcp_res))
-                if uclu_res:
-                    bulunanlar.append(("UCLU", "1G ÜÇLÜ UYANIŞ", uclu_res))
+        bulunanlar = []
+        if pb_res:
+            bulunanlar.append(("PB", "TREND PULLBACK", pb_res))
+        if sqz_res:
+            bulunanlar.append(("SQZ", "TTM SQUEEZE", sqz_res))
+        if rs_res:
+            bulunanlar.append(("RS", "LİDER HİSSE (RS)", rs_res))
+        if div_res:
+            bulunanlar.append(("DIV", "AKILLI DİP", div_res))
+        if vcp_res:
+            bulunanlar.append(("VCP", "VCP PATLAMA (1G)", vcp_res))
+        if uclu_res:
+            bulunanlar.append(("UCLU", "1G ÜÇLÜ UYANIŞ", uclu_res))
 
-                if bulunanlar:
-                    ek_sonuclar.append({
-                        "_adet": len(bulunanlar), "_ana_var": ana_var,
-                        "_pb": pb_res is not None, "_sqz": sqz_res is not None,
-                        "_rs": rs_res is not None, "_div": div_res is not None,
-                        "_vcp": vcp_res is not None, "_uclu": uclu_res is not None,
-                        "SEMBOL": sym, "MUM ZAMANI": mum_zamani,
-                        "STRATEJILER": " + ".join(x[1] for x in bulunanlar),
-                        "FIYAT": round(fiyat, 2),
-                        "KRITIK SEVIYE": " | ".join(x[2]["seviye"] for x in bulunanlar),
-                        "RSI14": round(rsi_val, 2), "XU100 FARK (20B %)": rs_fark,
-                        "HACIM ORANI": hacim_orani, "4H HACIM (M TL)": hacim_tl_m,
-                        "DETAY": " · ".join(x[2]["not"] for x in bulunanlar),
-                    })
+        if bulunanlar:
+            if k_fiyat is None and df_1d is not None and not df_1d.empty:
+                k_fiyat = float(df_1d["Close"].iloc[-1])
+                k_rsi = float(hesapla_rsi_wilder(df_1d["Close"], 14).iloc[-1])
+                if np.isfinite(k_rsi):
+                    rsi_haritasi[sym] = round(k_rsi, 2)
+                if "Volume" in df_1d.columns:
+                    v_d = float(df_1d["Volume"].iloc[-1])
+                    k_htl_m = round((k_fiyat * v_d) / 1_000_000.0, 2) if np.isfinite(v_d) else 0.0
+                    v_sma_d = float(df_1d["Volume"].iloc[-21:-1].mean()) if len(df_1d) >= 22 else 0.0
+                    k_hx = round(v_d / v_sma_d, 2) if (np.isfinite(v_sma_d) and v_sma_d > 0) else 0.0
+
+            ek_sonuclar.append({
+                "_adet": len(bulunanlar), "_ana_var": ana_var,
+                "_pb": pb_res is not None, "_sqz": sqz_res is not None,
+                "_rs": rs_res is not None, "_div": div_res is not None,
+                "_vcp": vcp_res is not None, "_uclu": uclu_res is not None,
+                "SEMBOL": sym, "MUM ZAMANI": tr_time,
+                "STRATEJILER": " + ".join(x[1] for x in bulunanlar),
+                "FIYAT": round(float(k_fiyat), 2),
+                "KRITIK SEVIYE": " | ".join(x[2]["seviye"] for x in bulunanlar),
+                "RSI14": round(float(k_rsi), 2) if (k_rsi is not None and np.isfinite(k_rsi)) else 0.0,
+                "XU100 FARK (20B %)": k_rs,
+                "HACIM ORANI": k_hx, "4H HACIM (M TL)": k_htl_m,
+                "DETAY": " · ".join(x[2]["not"] for x in bulunanlar),
+            })
 
         # --- PANEL 2: DÜŞEN KIRILIMI (1S, 4S, 1G, 1H) ---
         if df_1h_clean is not None:
@@ -2513,8 +2575,11 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fi
         })
 
     puanlilar.sort(key=lambda x: (-x["SKOR"], -len(x["GRUPLAR"]), -x["RS_FARK"], -x["HACIM_X"], x["SEMBOL"]))
-    veto_adaylar.sort(key=lambda x: (-x["SKOR"], -x["RS_FARK"], x["SEMBOL"]))
-    return puanlilar[:top_n], veto_sayac, veto_adaylar[:10]
+    ozel_veto = sorted([v for v in veto_adaylar if not v["SEBEP"].startswith("🛡️")], key=lambda x: (-x["RS_FARK"], x["SEMBOL"]))
+    endeks_veto = sorted([v for v in veto_adaylar if v["SEBEP"].startswith("🛡️")], key=lambda x: (-x["SKOR"], -x["RS_FARK"], x["SEMBOL"]))
+    secilen_ozel = ozel_veto[:4]
+    secilen_endeks = endeks_veto[:max(6, 10 - len(secilen_ozel))]
+    return puanlilar[:top_n], veto_sayac, (secilen_ozel + secilen_endeks)
 
 
 def build_full_html(

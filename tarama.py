@@ -86,6 +86,9 @@ ANA_HACIM_FILTRESI_AKTIF = False
 ANA_HACIM_CARPANI = 1.20
 MIN_4H_ISLEM_HACMI_TL = 0
 
+# --- CANLI İLK TESPİT HAFIZASI (GITHUB PAGES STATE.JSON) ---
+STATE_URL = "https://shervum.github.io/bist-tarama/state.json"
+
 # --- GOOGLE E-TABLOLAR (GITHUB SECRETS ILE OTOMATIK AKTARIM) ---
 GSHEET_TABLO_ADI = "BIST_4H_TEK_TABLO"
 GSHEET_WEB_URL = "https://docs.google.com/spreadsheets/d/1bA5bgC6Uu20B4vi18-QeHgF1ZurM1rPmBjn3s6SGP5A/edit"
@@ -264,6 +267,58 @@ def eksik_gunu_tamamla(df_d, df_h_clean):
     return df_d, False
 
 
+def onceki_durum_yukle() -> dict:
+    """Onceki taramadan aktif kalan hisselerin ilk tespit saatini ve fiyatini yukler."""
+    try:
+        r = requests.get(
+            f"{STATE_URL}?t={int(time.time())}",
+            headers={"User-Agent": "Mozilla/5.0", "Cache-Control": "no-cache"},
+            timeout=15,
+        )
+        if r.status_code == 200:
+            data = r.json()
+            if isinstance(data, dict) and isinstance(data.get("active"), dict):
+                return data["active"]
+    except Exception:
+        pass
+    return {}
+
+
+def durum_dosyasi_kaydet(aktif_durum: dict, tr_time: str, yol: str = "_site/state.json"):
+    """Aktif tarama sinyallerinin ilk tespit bilgilerini _site/state.json olarak kaydeder."""
+    os.makedirs(os.path.dirname(yol) or ".", exist_ok=True)
+    payload = {
+        "updated_at": tr_time,
+        "count": len(aktif_durum),
+        "active": aktif_durum,
+    }
+    with open(yol, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+
+
+def _ilk_tespit_coz(prev_state: dict, new_state: dict, anahtar: str, tr_time: str, guncel_fiyat: float) -> tuple:
+    """
+    Hisse bir onceki taramada ayni anahtarla aktifse ilk tespit saatini ve fiyatini korur.
+    Taramadan dustuyse (onceki state'te yoksa) yeni tarama saati ve fiyatini kaydeder.
+    """
+    eski = prev_state.get(anahtar)
+    if (
+        isinstance(eski, dict)
+        and isinstance(eski.get("saat"), str)
+        and eski.get("saat")
+        and isinstance(eski.get("fiyat"), (int, float))
+        and np.isfinite(eski["fiyat"])
+        and eski["fiyat"] > 0
+    ):
+        saat = eski["saat"]
+        fiyat = round(float(eski["fiyat"]), 2)
+    else:
+        saat = tr_time
+        fiyat = round(float(guncel_fiyat), 2)
+    new_state[anahtar] = {"saat": saat, "fiyat": fiyat}
+    return saat, fiyat
+
+
 def xu100_bilgileri_al():
     """XU100 icin 20 bar 4H getiri, guncel fiyat, gunluk % ve detayli piyasa rejimi analizi dondurur."""
     info = {
@@ -287,7 +342,7 @@ def xu100_bilgileri_al():
     with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
         try:
             df_h = yf.download("XU100.IS", period="180d", interval="1h", auto_adjust=False, progress=False)
-            if isinstance(df_h.columns, pd.MultiIndex):
+            if df_h is not None and not df_h.empty and isinstance(df_h.columns, pd.MultiIndex):
                 df_h.columns = df_h.columns.get_level_values(0)
             c1 = saatlik_temizle(df_h)
             df_4h = saatlikten_4s_yap(c1)
@@ -298,7 +353,7 @@ def xu100_bilgileri_al():
                     info["getiri_20b"] = (c_now / c_old - 1.0) * 100.0
 
             df_d_raw = yf.download("XU100.IS", period="2y", interval="1d", auto_adjust=False, progress=False)
-            if isinstance(df_d_raw.columns, pd.MultiIndex):
+            if df_d_raw is not None and not df_d_raw.empty and isinstance(df_d_raw.columns, pd.MultiIndex):
                 df_d_raw.columns = df_d_raw.columns.get_level_values(0)
             df_d, _ = eksik_gunu_tamamla(df_d_raw, c1)
 
@@ -436,8 +491,12 @@ def _rsi_pozitif_uyumsuzluk_bul(df: pd.DataFrame):
     p2 = df.iloc[last_idx - 9 : last_idx + 1]
     if p1.empty or p2.empty:
         return False, ""
-    pos1 = df.index.get_loc(p1["Low"].idxmin())
-    pos2 = df.index.get_loc(p2["Low"].idxmin())
+    p1_lows = p1["Low"].values.astype(float)
+    p2_lows = p2["Low"].values.astype(float)
+    if np.all(np.isnan(p1_lows)) or np.all(np.isnan(p2_lows)):
+        return False, ""
+    pos1 = (last_idx - 35) + int(np.nanargmin(p1_lows))
+    pos2 = (last_idx - 9) + int(np.nanargmin(p2_lows))
     if (pos2 - pos1) < 5:
         return False, ""
     l1, l2 = float(df.iloc[pos1]["Low"]), float(df.iloc[pos2]["Low"])
@@ -873,8 +932,12 @@ def motor_akilli_dip_uyumsuzluk(df: pd.DataFrame) -> Optional[dict]:
     if p1.empty or p2.empty:
         return None
 
-    pos1 = df.index.get_loc(p1["Low"].idxmin())
-    pos2 = df.index.get_loc(p2["Low"].idxmin())
+    p1_lows = p1["Low"].values.astype(float)
+    p2_lows = p2["Low"].values.astype(float)
+    if np.all(np.isnan(p1_lows)) or np.all(np.isnan(p2_lows)):
+        return None
+    pos1 = (last_idx - 35) + int(np.nanargmin(p1_lows))
+    pos2 = (last_idx - 9) + int(np.nanargmin(p2_lows))
     if (pos2 - pos1) < 5:
         return None
 
@@ -1215,6 +1278,7 @@ def main():
             if c_1ay > 0 and ((c_son / c_1ay - 1.0) * 100.0) > MAKS_AYLIK_GETIRI_YUZDE:
                 elenen_aylik_30 += 1
                 continue
+        if df_1d is not None and not df_1d.empty:
             df_1d_cache[sym] = df_1d
 
         # --- PANEL 1 & 4: DİP TARAMA, EMA SIKIŞMA VE EK 4 STRATEJİ (4S) ---
@@ -1395,23 +1459,94 @@ def main():
     ana_df = pd.DataFrame(ana_sonuclar).sort_values(by=["_oncelik", "KIRILIM UZAK %", "EMA SIKISMA %"]).reset_index(drop=True) if ana_sonuclar else pd.DataFrame()
     ek_df = pd.DataFrame(ek_sonuclar).sort_values(by=["_ana_var", "_adet", "HACIM ORANI"], ascending=[False, False, False]).reset_index(drop=True) if ek_sonuclar else pd.DataFrame()
 
-    # --- ORTAK ÇIKANLAR, 15DK GECİKMELİ FİYAT VE PRO MTF TOP 5 SKORLAMA ---
-    tum_birlesik = _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time)
-    aday_semboller = [x["SEMBOL"] for x in tum_birlesik]
+    # --- 15DK GECİKMELİ FİYAT VE İLK TESPİT HAFIZASI (STATE.JSON) ---
+    aday_set = set()
+    if not ana_df.empty:
+        aday_set.update(ana_df["SEMBOL"].astype(str).tolist())
+    if not ek_df.empty:
+        aday_set.update(ek_df["SEMBOL"].astype(str).tolist())
+    for tf_items in dk_results.values():
+        aday_set.update(str(it["Hisse"]) for it in tf_items)
+    for r in td_sonuclar:
+        aday_set.add(str(r["Hisse"]))
+    aday_semboller = sorted(aday_set)
+
     print(f"4) {len(aday_semboller)} aday hisse icin 15dk gecikmeli fiyat ve MTF (Haftalik/Gunluk/4S) analiz yapiliyor...")
     fiyat_15m_map = fiyat_15m_cek(aday_semboller, df_1d_cache)
 
-    # Ortak listedeki fiyatlara en taze 15dk gecikmeli fiyat bilgisini ekle
+    prev_state = onceki_durum_yukle()
+    new_state = {}
+    korunan_sayac = 0
+
+    def _canli_veya(sym_k: str, fallback_f: float) -> float:
+        f15 = fiyat_15m_map.get(sym_k)
+        return float(f15["fiyat"]) if (f15 and f15.get("fiyat")) else float(fallback_f)
+
+    # 1) ANA TARAMA ilk tespit saati & fiyati
+    if not ana_df.empty:
+        for i in range(len(ana_df)):
+            s = str(ana_df.at[i, "SEMBOL"]).strip().upper()
+            anahtar = f"ANA:{s}"
+            if anahtar in prev_state:
+                korunan_sayac += 1
+            ilk_s, ilk_f = _ilk_tespit_coz(prev_state, new_state, anahtar, tr_time, _canli_veya(s, ana_df.at[i, "FIYAT"]))
+            ana_df.at[i, "MUM ZAMANI"] = ilk_s
+            ana_df.at[i, "FIYAT"] = ilk_f
+
+    # 2) DÜŞEN KIRILIMI ilk tespit saati & fiyati (periyot bazli)
+    for tf_ad in ("1S", "4S", "GÜNLÜK", "HAFTALIK"):
+        for it in dk_results.get(tf_ad, []):
+            s = str(it["Hisse"]).strip().upper()
+            anahtar = f"DK_{tf_ad}:{s}"
+            if anahtar in prev_state:
+                korunan_sayac += 1
+            ilk_s, ilk_f = _ilk_tespit_coz(prev_state, new_state, anahtar, tr_time, _canli_veya(s, it["Fiyat"]))
+            it["İlk Tespit"] = ilk_s
+            it["Fiyat"] = ilk_f
+
+    # 3) TD SEQUENTIAL ilk tespit saati & fiyati (periyot bazli)
+    for r in td_sonuclar:
+        s = str(r["Hisse"]).strip().upper()
+        per_k = "1G" if r["Periyot"] == "Günlük" else "4S"
+        anahtar = f"TD_{per_k}:{s}"
+        if anahtar in prev_state:
+            korunan_sayac += 1
+        ilk_s, ilk_f = _ilk_tespit_coz(prev_state, new_state, anahtar, tr_time, _canli_veya(s, r["Son Fiyat"]))
+        r["İlk Tespit"] = ilk_s
+        r["Son Fiyat"] = ilk_f
+
+    # 4) KARMA TARAMA ilk tespit saati & fiyati
+    if not ek_df.empty:
+        for i in range(len(ek_df)):
+            s = str(ek_df.at[i, "SEMBOL"]).strip().upper()
+            anahtar = f"KARMA:{s}"
+            if anahtar in prev_state:
+                korunan_sayac += 1
+            ilk_s, ilk_f = _ilk_tespit_coz(prev_state, new_state, anahtar, tr_time, _canli_veya(s, ek_df.at[i, "FIYAT"]))
+            ek_df.at[i, "MUM ZAMANI"] = ilk_s
+            ek_df.at[i, "FIYAT"] = ilk_f
+
+    # --- ORTAK ÇIKANLAR VE PRO v3 MTF TOP 5 SKORLAMA ---
+    tum_birlesik = _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time)
+
+    # Sembol bazli kesintisiz ilk tespit saati & fiyati (ORTAK ve TOP 5 icin)
     for x in tum_birlesik:
-        f15 = fiyat_15m_map.get(x["SEMBOL"])
+        s = x["SEMBOL"]
+        anahtar = f"ANY:{s}"
+        ilk_s, ilk_f = _ilk_tespit_coz(prev_state, new_state, anahtar, tr_time, _canli_veya(s, x["FIYAT"]))
+        x["MUM"] = ilk_s
+        x["FIYAT"] = ilk_f
+        f15 = fiyat_15m_map.get(s)
         if f15:
             x["FIYAT_15M"] = f15["fiyat"]
             x["SAAT_15M"] = f15["saat"]
             x["GUNLUK_PCT"] = f15["gunluk_pct"]
         else:
-            x["FIYAT_15M"] = x["FIYAT"]
+            x["FIYAT_15M"] = ilk_f
             x["SAAT_15M"] = ""
             x["GUNLUK_PCT"] = None
+
+    print(f"   [STATE] Onceki hafiza: {len(prev_state)} kayit | Korunan aktif tespit: {korunan_sayac} | Yeni aktif kayit: {len(new_state)}")
 
     ortak_list = sorted(
         [x for x in tum_birlesik if len(x["GRUPLAR"]) >= 2],
@@ -1419,7 +1554,7 @@ def main():
     )
     top5_list, veto_ozet = akilli_top5_sec(tum_birlesik, skor_verisi_haritasi, df_1d_cache, fiyat_15m_map, xu100_info, top_n=5)
 
-    # --- HTML OLUŞTUR ---
+    # --- HTML & STATE.JSON OLUŞTUR ---
     html_icerik = build_full_html(
         ana_df=ana_df, ek_df=ek_df, dk_results=dk_results, dk_multi=dk_multi,
         td_sonuclar=td_sonuclar, ortak_list=ortak_list, top5_list=top5_list,
@@ -1436,6 +1571,7 @@ def main():
     os.makedirs("_site", exist_ok=True)
     with open("_site/index.html", "w", encoding="utf-8") as f:
         f.write(html_icerik)
+    durum_dosyasi_kaydet(new_state, tr_time, "_site/state.json")
 
     # --- GOOGLE E-TABLOLAR OTOMATİK AKTARIM (SADECE 14:00 & 18:15 KAPANIŞLARINDA KAYIT) ---
     google_sheets_aktar(
@@ -1549,7 +1685,7 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fi
             stop_fiyat = min(stop_fiyat, fiyat_canli * 0.985)
             hedef_atr = fiyat_canli + 2.5 * atr_d
         else:
-            stop_fiyat = m["son5_low"]
+            stop_fiyat = min(m["son5_low"], fiyat_canli * 0.985)
             hedef_atr = fiyat_canli * 1.08
 
         # Son 60 gün tepe direnci (bugün hariç son 60 gün)
@@ -1557,8 +1693,8 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fi
         direnc_60g = float(d_60.max()) if not d_60.empty else 0.0
         direnc_mesafe_pct = ((direnc_60g - fiyat_canli) / fiyat_canli * 100.0) if (direnc_60g > fiyat_canli and fiyat_canli > 0) else 99.0
 
-        # Eğer önünde yakın 60G duvar varsa gerçekçi 1. hedef o duvarla sınırlanır
-        hedef_fiyat = min(hedef_atr, direnc_60g) if (direnc_60g > fiyat_canli * 1.01) else hedef_atr
+        # Eğer önünde yakın 60G duvar varsa (0.1% bile üstündeyse) gerçekçi 1. hedef o duvarla sınırlanır
+        hedef_fiyat = min(hedef_atr, direnc_60g) if (direnc_60g > fiyat_canli) else hedef_atr
         stop_yuzde = (stop_fiyat - fiyat_canli) / fiyat_canli * 100.0 if fiyat_canli > 0 else 0.0
         hedef_yuzde = (hedef_fiyat - fiyat_canli) / fiyat_canli * 100.0 if fiyat_canli > 0 else 0.0
         risk_tl = max(fiyat_canli - stop_fiyat, 0.01)
@@ -1808,14 +1944,21 @@ def build_full_html(
     tr_time, gecen_sure, xu100_20b, xu100_fiyat, xu100_gunluk,
     seans_acik, yedek_mi,
 ):
-    def fiyat_15m_html(sym: str, tarama_fiyat: float) -> str:
+    def fiyat_15m_html(sym: str, ilk_fiyat: float, ilk_saat: str = "") -> str:
         f15 = fiyat_15m_map.get(sym)
         if not f15:
-            return f"{tarama_fiyat:.2f} ₺"
+            saat_ek = f" · {ilk_saat[-5:]}" if ilk_saat else ""
+            return f"{ilk_fiyat:.2f} ₺<div class='sub'>İlk Tespit{saat_ek}</div>"
+        f_canli = f15["fiyat"]
         gp = f15.get("gunluk_pct")
         gp_h = f' <span class="{"dist-pos" if gp>=0 else "dist-neg"}" style="font-size:11px;">({gp:+.2f}%)</span>' if gp is not None else ""
-        saat_parca = f" · {f15['saat']}" if f15.get("saat") else ""
-        return f"{f15['fiyat']:.2f} ₺{gp_h}<div class='sub'>Tarama: {tarama_fiyat:.2f} ₺{saat_parca}</div>"
+        s15 = f" · 15dk:{f15['saat']}" if f15.get("saat") else ""
+        fark_html = ""
+        if ilk_fiyat > 0 and abs(f_canli - ilk_fiyat) >= 0.01:
+            fk = (f_canli / ilk_fiyat - 1.0) * 100.0
+            fark_html = f' <span class="{"dist-pos" if fk>=0 else "dist-neg"}">({fk:+.1f}%)</span>'
+        kisa_saat = f" ({ilk_saat[-5:]})" if ilk_saat else ""
+        return f"{f_canli:.2f} ₺{gp_h}<div class='sub'>İlk{kisa_saat}: {ilk_fiyat:.2f} ₺{fark_html}{s15}</div>"
 
     # 0) ORTAK ÇIKANLAR PANELİ (2+ TARAMA GRUBUNDA OLANLAR)
     ortak_n = len(ortak_list)
@@ -1833,15 +1976,12 @@ def build_full_html(
             g_pills = " ".join(grup_rozet_map.get(g, f'<span class="badge b-dip">{g}</span>') for g in it["GRUPLAR"])
             st_txt = " · ".join(it["STRATEJILER"])
             rsi_txt = f"{it['RSI']:.1f}" if isinstance(it["RSI"], (int, float)) else "—"
-            gp = it.get("GUNLUK_PCT")
-            gp_html = f'<span class="{"dist-pos" if gp>=0 else "dist-neg"}" style="font-size:11px;"> ({gp:+.2f}%)</span>' if gp is not None else ""
-            s15_parca = f' · {it["SAAT_15M"]}' if it.get("SAAT_15M") else ""
             ortak_rows += f"""
             <tr class="{'row-gold' if g_say >= 3 else ''}">
               <td class="sub">{idx_o}</td>
-              <td>{make_tv_link(it['SEMBOL'])}<div class="sub">{it['MUM']}</div></td>
+              <td>{make_tv_link(it['SEMBOL'])}<div class="sub">İlk: {it['MUM']}</div></td>
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{g_pills}</div></td>
-              <td class="num price">{it.get('FIYAT_15M', it['FIYAT']):.2f} ₺{gp_html}<div class="sub">Tarama: {it['FIYAT']:.2f} ₺{s15_parca}</div></td>
+              <td class="num price">{fiyat_15m_html(it['SEMBOL'], it['FIYAT'], it['MUM'])}</td>
               <td class="num">{rsi_txt}</td>
               <td style="color:#cbd5e1;font-size:12px;">{st_txt}</td>
             </tr>"""
@@ -1849,7 +1989,7 @@ def build_full_html(
         <div class="twrap"><table class="tbl">
           <thead><tr>
             <th>#</th><th>SEMBOL</th><th>ORTAK GRUPLAR</th>
-            <th class="num">15DK / TARAMA</th><th class="num">RSI 14</th><th>STRATEJİLER</th>
+            <th class="num">15DK / İLK TESPİT</th><th class="num">RSI 14</th><th>STRATEJİLER</th>
           </tr></thead><tbody>{ortak_rows}</tbody></table></div>"""
     else:
         ortak_tablo = '<div class="empty">⭐ Şu an birden fazla tarama grubunda ortak çıkan hisse bulunamadı.</div>'
@@ -1893,9 +2033,9 @@ def build_full_html(
 
             ana_rows += f"""
             <tr class="{rcls}" data-dip="{1 if r['DIP DURUM']!='-' else 0}" data-ema="{1 if r['EMA DURUM']!='-' else 0}" data-combo="{1 if tip=='CIFTE_ONAY' else 0}" data-new="{1 if yeni else 0}">
-              <td>{make_tv_link(s, '240')}<div class="sub">{r['MUM ZAMANI']}</div></td>
+              <td>{make_tv_link(s, '240')}<div class="sub">İlk: {r['MUM ZAMANI']}</div></td>
               <td>{sbadge}<div style="margin-top:4px;">{yas_html}</div></td>
-              <td class="num price">{fiyat_15m_html(s, r['FIYAT'])}</td>
+              <td class="num price">{fiyat_15m_html(s, r['FIYAT'], str(r['MUM ZAMANI']))}</td>
               <td class="num"><div style="color:{'#38bdf8' if r['DIP DURUM']!='-' else '#64748b'};font-weight:600;">{r['UST FIBO']:.2f}</div><div class="sub">Fark:%{r['FIBO FARK %']:.2f} · E34:{r['EMA34']:.2f}</div></td>
               <td class="num"><div style="color:{'#c4b5fd' if r['EMA DURUM']!='-' else '#64748b'};font-weight:600;">{r['EMA UST']:.2f} (%{r['EMA SIKISMA %']:.2f})</div><div class="sub">{r['EMA ALT']:.2f}–{r['EMA UST']:.2f} · {r['EMA DIZILIM']}</div></td>
               <td class="num" style="color:{u_clr};font-weight:700;">+%{uzak:.2f}</td>
@@ -1936,8 +2076,8 @@ def build_full_html(
             rhtml = '<tr><td colspan="3" class="empty-row">Kırılım bulunamadı</td></tr>'
         else:
             rhtml = "".join([
-                f'<tr><td>{make_tv_link(it["Hisse"], tv_tf)}{" 🔥" if len(dk_multi[it["Hisse"]])>=2 else ""}</td>'
-                f'<td class="num">{fiyat_15m_html(it["Hisse"], it["Fiyat"])}</td>'
+                f'<tr><td>{make_tv_link(it["Hisse"], tv_tf)}{" 🔥" if len(dk_multi[it["Hisse"]])>=2 else ""}<div class="sub">İlk: {it.get("İlk Tespit", tr_time)}</div></td>'
+                f'<td class="num">{fiyat_15m_html(it["Hisse"], it["Fiyat"], it.get("İlk Tespit", tr_time))}</td>'
                 f'<td class="num {"dist-pos" if it["Uzaklık"]>=0 else "dist-neg"}">{it["Uzaklık"]:+.2f}%</td></tr>'
                 for it in items_sorted
             ])
@@ -1962,16 +2102,17 @@ def build_full_html(
             s_cls = "b-gold" if "9-13-9" in row["Sinyal"] else "b-pb"
             k_stop = f"{row['Kurulum Stop Alt']:.2f} ₺" if pd.notna(row["Kurulum Stop Alt"]) else "—"
             s_stop = f"{row['Sayım Stop Alt']:.2f} ₺" if pd.notna(row["Sayım Stop Alt"]) else "—"
+            ilk_td = row.get("İlk Tespit", tr_time)
             td_rows += f"""
             <tr>
               <td class="sub">{idx+1}</td>
               <td>{make_tv_link(row['Hisse'], tf_code)}</td>
               <td><span class="badge {p_cls}">{row['Periyot']}</span></td>
               <td><span class="badge {s_cls}">{row['Sinyal']}</span></td>
-              <td class="num price">{fiyat_15m_html(row['Hisse'], row['Son Fiyat'])}</td>
+              <td class="num price">{fiyat_15m_html(row['Hisse'], row['Son Fiyat'], ilk_td)}</td>
               <td class="num sub">{k_stop}</td>
               <td class="num sub">{s_stop}</td>
-              <td class="sub">{tr_time}</td>
+              <td class="sub">{ilk_td}</td>
             </tr>"""
     else:
         td_rows = '<tr><td colspan="8" class="empty-row">9-13-9 İdeal Alış veya T-AL sinyali üreten hisse bulunamadı.</td></tr>'
@@ -2007,9 +2148,9 @@ def build_full_html(
                 data-pb="{1 if r['_pb'] else 0}" data-sqz="{1 if r['_sqz'] else 0}"
                 data-rs="{1 if r['_rs'] else 0}" data-div="{1 if r['_div'] else 0}"
                 data-multi="{1 if r['_adet']>=2 else 0}">
-              <td>{make_tv_link(r['SEMBOL'], '240')} {ana_tag}<div class="sub">{r['MUM ZAMANI']}</div></td>
+              <td>{make_tv_link(r['SEMBOL'], '240')} {ana_tag}<div class="sub">İlk: {r['MUM ZAMANI']}</div></td>
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{' '.join(roz)}</div></td>
-              <td class="num price">{fiyat_15m_html(r['SEMBOL'], r['FIYAT'])}</td>
+              <td class="num price">{fiyat_15m_html(r['SEMBOL'], r['FIYAT'], str(r['MUM ZAMANI']))}</td>
               <td class="num" style="font-weight:600;">{r['KRITIK SEVIYE']}</td>
               <td class="num">{r['RSI14']:.1f}</td>
               <td class="num" style="color:{rs_clr};font-weight:700;">{rs_v:+.1f}%</td>
@@ -2054,16 +2195,21 @@ def build_full_html(
                 f'<span class="{"dist-pos" if gp >= 0 else "dist-neg"}" style="font-size:12.5px;">{gp:+.2f}%</span>'
                 if gp is not None else ""
             )
-            saat_not = f' · {it["SAAT_15M"]}' if it.get("SAAT_15M") else ""
+            s15_etiket = f" ({it['SAAT_15M']})" if it.get("SAAT_15M") else ""
+            ilk_f = it["TARAMA_FIYATI"]
+            ilk_fark_html = ""
+            if ilk_f > 0 and abs(it["FIYAT"] - ilk_f) >= 0.01:
+                fk_t5 = (it["FIYAT"] / ilk_f - 1.0) * 100.0
+                ilk_fark_html = f' <span class="{"dist-pos" if fk_t5 >= 0 else "dist-neg"}">({fk_t5:+.1f}%)</span>'
             top5_cards_html += f"""
             <div class="t5-card">
               <div class="t5-top">
                 <div class="t5-left">
                   <span class="t5-rank">#{sira}</span>
                   {make_tv_link(it['SEMBOL'], 'D', 't5-sym')}
-                  <span class="t5-price">15dk: {it['FIYAT']:.2f} ₺</span>
+                  <span class="t5-price">15dk{s15_etiket}: {it['FIYAT']:.2f} ₺</span>
                   {gp_badge}
-                  <span class="sub" style="background:rgba(30,41,59,.8);padding:3px 8px;border-radius:6px;color:#cbd5e1;">Tarama: <b>{it['TARAMA_FIYATI']:.2f} ₺</b>{saat_not}</span>
+                  <span class="sub" style="background:rgba(30,41,59,.8);padding:3px 8px;border-radius:6px;color:#cbd5e1;">İlk Tespit ({it['MUM']}): <b>{ilk_f:.2f} ₺</b>{ilk_fark_html}</span>
                   <span class="badge b-gold">{it['DERECE']}</span>
                   {div_pill}
                 </div>
@@ -2128,7 +2274,12 @@ def build_full_html(
       color: #cbd5e1; text-decoration: none; font-size: 12px; font-weight: 600;
       background: #161f33; border: 1px solid #26334d; padding: 6px 11px; border-radius: 999px;
     }}
+    .nav a.nav-gold {{ border-color: rgba(245,158,11,.5); color: #fcd34d; }}
+    .nav a.nav-ai {{ border-color: rgba(56,189,248,.55); color: #38bdf8; }}
+    .nav a.nav-excel {{ border-color: rgba(16,185,129,.5); color: #34d399; }}
     .nav a:hover {{ background: #38bdf8; color: #070b14; border-color: #38bdf8; }}
+    .nav a.nav-gold:hover {{ background: #f59e0b; color: #070b14; border-color: #f59e0b; }}
+    .nav a.nav-excel:hover {{ background: #10b981; color: #052e16; border-color: #10b981; }}
     .live-pill {{ font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; }}
     .live-on {{ background: rgba(16,185,129,.18); color: #34d399; border: 1px solid rgba(16,185,129,.4); }}
     .live-off {{ background: rgba(148,163,184,.14); color: #94a3b8; border: 1px solid rgba(148,163,184,.3); }}
@@ -2247,13 +2398,13 @@ def build_full_html(
         <span style="font-size:12px;font-weight:500;color:#94a3b8;">🕒 {tr_time} (30 dk otomatik)</span>
       </div>
       <div class="nav">
-        <a href="#ortak" style="border-color:rgba(245,158,11,.5);color:#fcd34d;">⭐ Ortak ({ortak_n})</a>
+        <a href="#ortak" class="nav-gold">⭐ Ortak ({ortak_n})</a>
         <a href="#dusen">📊 Düşen Kırılımı ({dk_toplam_hits})</a>
         <a href="#ana">🚀 Dip &amp; EMA ({ana_n})</a>
         <a href="#td">🎯 TD Sequential ({len(td_sonuclar)})</a>
         <a href="#karma">🧪 Karma Tarama ({ek_n})</a>
-        <a href="#top5" style="border-color:rgba(56,189,248,.55);color:#38bdf8;">🧠 Top 5 ({top5_n})</a>
-        <a href="{GSHEET_WEB_URL}" target="_blank" rel="noopener noreferrer" style="border-color:rgba(16,185,129,.5);color:#34d399;">📗 Excel ↗</a>
+        <a href="#top5" class="nav-ai">🧠 Top 5 ({top5_n})</a>
+        <a href="{GSHEET_WEB_URL}" target="_blank" rel="noopener noreferrer" class="nav-excel">📗 Excel ↗</a>
       </div>
     </div>
   </div>
@@ -2340,7 +2491,7 @@ def build_full_html(
         <table class="tbl">
           <thead><tr>
             <th>#</th><th>HİSSE</th><th>PERİYOT</th><th>SİNYAL</th>
-            <th class="num">SON FİYAT</th><th class="num">KURULUM STOP ALT</th><th class="num">SAYIM STOP ALT</th><th>TARAMA SAATİ</th>
+            <th class="num">15DK / İLK TESPİT</th><th class="num">KURULUM STOP ALT</th><th class="num">SAYIM STOP ALT</th><th>İLK TESPİT SAATİ</th>
           </tr></thead>
           <tbody>{td_rows}</tbody>
         </table>
@@ -2423,22 +2574,8 @@ def build_full_html(
 
 
 # =====================================================================
-# 9) GOOGLE E-TABLOLAR OTOMATİK AKTARIM (4 AYRI GRUP + ÖZET KARNE)
+# 9) GOOGLE E-TABLOLAR OTOMATİK AKTARIM (6 AYRI SEKME + ÖZET KARNE)
 # =====================================================================
-
-GSHEET_BASLIKLAR = [
-    "TARAMA TARİHİ",
-    "SEMBOL",
-    "GRUP",
-    "STRATEJİ",
-    "TARAMA FİYATI",
-    "GÜNCEL FİYAT (15DK)",
-    "FARK %",
-    "GÜNLÜK %",
-    "RSI 14",
-    "GRAFİK",
-    "NOTUM",
-]
 
 GRUP_SIRASI = ["ANA", "DÜŞEN", "TD", "KARMA"]
 
@@ -2466,14 +2603,6 @@ def _gs_ayirac_bul(sh) -> str:
         "bg", "sk", "hr", "sl", "vi", "id",
     )
     return ";" if locale.startswith(noktali) else ","
-
-
-def _gs_satir_formulleri(satir_no: int, sep: str) -> tuple:
-    f_guncel = f'=IFERROR(GOOGLEFINANCE("IST:"&B{satir_no}{sep}"price"){sep}"")'
-    f_fark = f'=IF(AND(ISNUMBER(F{satir_no}){sep}ISNUMBER(E{satir_no}){sep}E{satir_no}>0){sep}(F{satir_no}-E{satir_no})/E{satir_no}{sep}"")'
-    f_gunluk = f'=IFERROR(GOOGLEFINANCE("IST:"&B{satir_no}{sep}"changepct")/100{sep}"")'
-    f_link = f'=HYPERLINK("https://tr.tradingview.com/chart/?symbol=BIST:"&B{satir_no}&"&interval=240"{sep}"4H Grafik ↗")'
-    return f_guncel, f_fark, f_gunluk, f_link
 
 
 def _gs_gruplari_birlestir(eski: str, yeni_liste: list) -> str:
@@ -2558,7 +2687,7 @@ def _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_har
     # 2) DÜŞEN KIRILIMI GRUBU (1S, 4S, GÜNLÜK, HAFTALIK)
     for tf_ad in ("1S", "4S", "GÜNLÜK", "HAFTALIK"):
         for it in dk_results.get(tf_ad, []):
-            ekle(str(it["Hisse"]), "DÜŞEN", [f"DÜŞEN ({tf_ad})"], float(it["Fiyat"]), tr_time)
+            ekle(str(it["Hisse"]), "DÜŞEN", [f"DÜŞEN ({tf_ad})"], float(it["Fiyat"]), it.get("İlk Tespit", tr_time))
 
     # 3) TD SEQUENTIAL GRUBU (Günlük & 4 Saatlik)
     for r in td_sonuclar:
@@ -2568,7 +2697,7 @@ def _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_har
             st_etiketleri.append(f"TD 9-13-9 ({per})")
         if "T-AL" in r["Sinyal"]:
             st_etiketleri.append(f"TD T-AL ({per})")
-        ekle(str(r["Hisse"]), "TD", st_etiketleri or [f"TD ({per})"], float(r["Son Fiyat"]), tr_time)
+        ekle(str(r["Hisse"]), "TD", st_etiketleri or [f"TD ({per})"], float(r["Son Fiyat"]), r.get("İlk Tespit", tr_time))
 
     # 4) KARMA TARAMA GRUBU
     if ek_df is not None and not ek_df.empty:
@@ -2704,7 +2833,7 @@ def _gs_modern_sekme_tasarla(sh, ws, banner_baslik: str, rgb: tuple, sekme_index
     sh.batch_update({"requests": istekler})
 
 
-def _gs_sekmeye_yaz(ws, kayitlar: list, sep: str) -> tuple:
+def _gs_sekmeye_yaz(ws, kayitlar: list, sep: str, ustune_yaz: bool = False) -> tuple:
     """Verilen sekmenin 3. satirindan itibaren yeni hisseleri ekler, mevcutlari yukseltir."""
     mevcut = ws.get_all_values()
     mevcut_harita = {}
@@ -2729,7 +2858,7 @@ def _gs_sekmeye_yaz(ws, kayitlar: list, sep: str) -> tuple:
 
         if AYNI_HISSE_TEKRAR_EKLEME and s in mevcut_harita:
             eski = mevcut_harita[s]
-            yeni_st = _gs_strateji_birlestir(eski["strateji"], st_liste)
+            yeni_st = " + ".join(st_liste) if ustune_yaz else _gs_strateji_birlestir(eski["strateji"], st_liste)
             if yeni_st != eski["strateji"]:
                 guncelle_c.append({"range": f"C{eski['satir']}", "values": [[yeni_st]]})
                 eski["strateji"] = yeni_st
@@ -2786,13 +2915,13 @@ def _gs_ozet_karne_hazirla(sh, sep: str, tr_time: str):
     for idx, (sekme, ad) in enumerate(gorunen_isimler, start=3):
         satirlar.append([
             ad,
-            f"=COUNTA({sekme}!B3:B500)",
-            f'=COUNTIF({sekme}!F3:F500{sep}">0")',
-            f'=COUNTIF({sekme}!F3:F500{sep}"<0")',
+            f"=COUNTA({sekme}!B3:B)",
+            f'=COUNTIF({sekme}!F3:F{sep}">0")',
+            f'=COUNTIF({sekme}!F3:F{sep}"<0")',
             f'=IF((C{idx}+D{idx})>0{sep}C{idx}/(C{idx}+D{idx}){sep}"")',
-            f'=IF(COUNT({sekme}!F3:F500)>0{sep}AVERAGE({sekme}!F3:F500){sep}"")',
-            f'=IF(COUNT({sekme}!F3:F500)>0{sep}MAX({sekme}!F3:F500){sep}"")',
-            f'=IF(COUNT({sekme}!F3:F500)>0{sep}MIN({sekme}!F3:F500){sep}"")',
+            f'=IF(COUNT({sekme}!F3:F)>0{sep}AVERAGE({sekme}!F3:F){sep}"")',
+            f'=IF(COUNT({sekme}!F3:F)>0{sep}MAX({sekme}!F3:F){sep}"")',
+            f'=IF(COUNT({sekme}!F3:F)>0{sep}MIN({sekme}!F3:F){sep}"")',
         ])
 
     t_row = 3 + len(satirlar)
@@ -2886,7 +3015,7 @@ def _gs_grup_kayitlarini_hazirla(ana_df, ek_df, dk_results, td_sonuclar, ortak_l
         for it in dk_results.get(tf_ad, []):
             s = str(it["Hisse"]).strip().upper()
             if s not in dk_map:
-                dk_map[s] = {"MUM": tr_time, "SEMBOL": s, "STRATEJILER": [], "FIYAT": float(it["Fiyat"]), "RSI": rsi_haritasi.get(s, "")}
+                dk_map[s] = {"MUM": it.get("İlk Tespit", tr_time), "SEMBOL": s, "STRATEJILER": [], "FIYAT": float(it["Fiyat"]), "RSI": rsi_haritasi.get(s, "")}
             dk_map[s]["STRATEJILER"].append(f"DÜŞEN ({tf_ad})")
     dusen_k = sorted(dk_map.values(), key=lambda x: (-len(x["STRATEJILER"]), x["SEMBOL"]))
 
@@ -2910,7 +3039,7 @@ def _gs_grup_kayitlarini_hazirla(ana_df, ek_df, dk_results, td_sonuclar, ortak_l
         per = "1G" if r["Periyot"] == "Günlük" else "4S"
         etiket = f"TD {r['Sinyal']} ({per})"
         if s not in td_map:
-            td_map[s] = {"MUM": tr_time, "SEMBOL": s, "STRATEJILER": [], "FIYAT": float(r["Son Fiyat"]), "RSI": rsi_haritasi.get(s, "")}
+            td_map[s] = {"MUM": r.get("İlk Tespit", tr_time), "SEMBOL": s, "STRATEJILER": [], "FIYAT": float(r["Son Fiyat"]), "RSI": rsi_haritasi.get(s, "")}
         if etiket not in td_map[s]["STRATEJILER"]:
             td_map[s]["STRATEJILER"].append(etiket)
     td_k = sorted(td_map.values(), key=lambda x: x["SEMBOL"])
@@ -3014,7 +3143,12 @@ def google_sheets_aktar(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5
 
         ozet_log = []
         for sekme_ad, _, _ in GSHEET_SEKMELER:
-            yeni_n, gunc_n = _gs_sekmeye_yaz(ws_map[sekme_ad], grup_verileri[sekme_ad], sep)
+            yeni_n, gunc_n = _gs_sekmeye_yaz(
+                ws_map[sekme_ad],
+                grup_verileri[sekme_ad],
+                sep,
+                ustune_yaz=(sekme_ad == "EN_MANTIKLILAR"),
+            )
             ozet_log.append(f"{sekme_ad}:+{yeni_n}/{gunc_n}")
 
         print(f"[GSHEET] Kapanis kaydi tamamlandi ({tr_time}) | {' | '.join(ozet_log)}")

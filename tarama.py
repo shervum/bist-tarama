@@ -1968,6 +1968,17 @@ def main():
         seans_acik=seans_acik, yedek_mi=yedek_mi,
     )
 
+    # --- TELEGRAM ANLIK TOP 5 BİLDİRİM BOTU (SIFIR SPAM · STATE.JSON HAFIZALI) ---
+    telegram_bildirim_gonder(
+        top5_list=top5_list,
+        xu100_info=xu100_info,
+        breadth=breadth,
+        prev_state=prev_state,
+        new_state=new_state,
+        tr_time=tr_time,
+        simdi_ist=simdi_ist,
+    )
+
     os.makedirs("_site", exist_ok=True)
     with open("_site/index.html", "w", encoding="utf-8") as f:
         f.write(html_icerik)
@@ -3966,6 +3977,131 @@ def google_sheets_aktar(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5
         print(f"[GSHEET] Kapanis kaydi tamamlandi ({tr_time}) | {' | '.join(ozet_log)}")
     except Exception as e:
         print(f"[GSHEET] Aktarim hatasi (web paneli etkilenmedi): {e}")
+
+
+def _tg_html_temizle(txt: str) -> str:
+    return str(txt).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def telegram_bildirim_gonder(top5_list: list, xu100_info: dict, breadth: dict, prev_state: dict, new_state: dict, tr_time: str, simdi_ist: datetime):
+    """
+    FATHERPRO TOP 5 Telegram Bildirim Motoru (Sifir Spam):
+    1) Top 5'e YENI giren hisselerde anlik bildirim (ayni hisse kaldikca tekrar atmaz)
+    2) Hafta ici 14:00-14:40 ve 18:00-19:00 kapanislarinda gunde 2 kez tam Top 5 ozeti
+    3) BIST 100 Piyasa Rejimi degistiginde anlik uyari
+    """
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_raw = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+
+    # Telegram durum anahtarlarini state.json'a isle
+    aktif_top5_sem = {it["SEMBOL"] for it in top5_list}
+    onceki_top5_sem = {k.split(":", 1)[1] for k in prev_state.keys() if k.startswith("TG_TOP5:")}
+    yeni_top5 = [it for it in top5_list if it["SEMBOL"] not in onceki_top5_sem]
+
+    onceki_rejim = prev_state.get("TG_REJIM", {}).get("saat", "") if isinstance(prev_state.get("TG_REJIM"), dict) else ""
+    simdiki_rejim = xu100_info.get("rejim_kod", "BEKLEMEDE")
+    rejim_degisti = bool(onceki_rejim) and (onceki_rejim != simdiki_rejim)
+
+    # Kapanis ozeti penceresi (14:00-14:40 ve 18:00-19:00, her pencerede 1 kez)
+    ozet_etiket = ""
+    if simdi_ist.weekday() < 5:
+        dk = simdi_ist.hour * 60 + simdi_ist.minute
+        gun_str = simdi_ist.strftime("%d.%m.%Y")
+        if (14 * 60) <= dk <= (14 * 60 + 40):
+            ozet_etiket = f"{gun_str}_14"
+        elif (18 * 60) <= dk <= (19 * 60):
+            ozet_etiket = f"{gun_str}_18"
+
+    onceki_ozet = prev_state.get("TG_OZET", {}).get("saat", "") if isinstance(prev_state.get("TG_OZET"), dict) else ""
+    kapanis_ozeti_gonder = bool(ozet_etiket) and (ozet_etiket != onceki_ozet)
+
+    if not token or not chat_raw:
+        print("[TG] TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID tanimli degil, bildirim atlandi.")
+        return
+
+    # State anahtarlarini guncelle (sadece token/chat tanimliysa aktif takip tut)
+    for it in top5_list:
+        s = it["SEMBOL"]
+        k = f"TG_TOP5:{s}"
+        if k in prev_state:
+            new_state[k] = prev_state[k]
+        else:
+            new_state[k] = {"saat": tr_time, "fiyat": round(float(it["FIYAT"]), 2)}
+    new_state["TG_REJIM"] = {"saat": simdiki_rejim, "fiyat": float(xu100_info.get("skor", 50))}
+    new_state["TG_OZET"] = {"saat": ozet_etiket if kapanis_ozeti_gonder else onceki_ozet, "fiyat": 1.0}
+
+    if not yeni_top5 and not kapanis_ozeti_gonder and not rejim_degisti:
+        print(f"[TG] Yeni Top 5 sinyali / kapanis ozeti / rejim degisimi yok ({len(top5_list)} aktif Top 5 zaten bildirildi).")
+        return
+
+    # Mesaj olustur
+    xu_f = xu100_info.get("fiyat")
+    xu_p = xu100_info.get("gunluk_yuzde")
+    xu_satir = f"{xu_f:,.0f}".replace(",", ".") + (f" ({xu_p:+.2f}%)" if xu_p is not None else "") if xu_f else "—"
+    b_e34 = round(breadth["ema34_ustu"] / breadth["ema34_n"] * 100.0) if breadth.get("ema34_n", 0) > 0 else 0
+
+    if kapanis_ozeti_gonder:
+        baslik = "🔔 <b>FATHERPRO TOP 5 · KAPANIŞ ÖZETİ</b>"
+        gosterilecek = top5_list
+    elif yeni_top5:
+        baslik = f"🚨 <b>FATHERPRO TOP 5 · YENİ SİNYAL ({len(yeni_top5)})</b>"
+        gosterilecek = yeni_top5
+    else:
+        baslik = "🏛️ <b>BIST 100 PİYASA REJİMİ DEĞİŞTİ</b>"
+        gosterilecek = top5_list
+
+    satirlar = [
+        f"{baslik}  <i>({tr_time})</i>",
+        f"🏛️ <b>BIST100:</b> {xu_satir} · {_tg_html_temizle(xu100_info['rejim'])} (<b>{xu100_info['skor']}/100</b>) · EMA34 Üstü: %{b_e34}",
+    ]
+    if rejim_degisti:
+        satirlar.append(f"⚡ <b>Rejim Geçişi:</b> {onceki_rejim} → <b>{simdiki_rejim}</b>")
+
+    if gosterilecek:
+        satirlar.append("")
+        for idx_t, it in enumerate(gosterilecek, start=1):
+            sym = it["SEMBOL"]
+            gp = it.get("GUNLUK_PCT")
+            gp_txt = f" ({gp:+.2f}%)" if gp is not None else ""
+            sr = it.get("SR", {})
+            d1_txt = f"{sr['d1']['fiyat']:.2f}" if sr.get("d1") else "—"
+            r1_txt = f"{sr['r1']['fiyat']:.2f}" if sr.get("r1") else "—"
+            tv_url = f"https://tr.tradingview.com/chart/?symbol=BIST:{sym}&interval=D"
+            satirlar.append(
+                f"<b>#{idx_t} <a href=\"{tv_url}\">{sym}</a></b> — <b>{it['SKOR']}/100</b> · {_tg_html_temizle(it['SETUP_TIP'])}\n"
+                f"💰 <b>{it['FIYAT']:.2f} ₺</b>{gp_txt} | İlk ({it['MUM'][-5:]}): {it['TARAMA_FIYATI']:.2f} ₺\n"
+                f"🎯 Alım: <b>{it['ALIM_ALT']:.2f}–{it['ALIM_UST']:.2f} ₺</b> ({it['GIRIS_DURUM']})\n"
+                f"🛡️ Stop: {it['STOP_FIYAT']:.2f} ({it['STOP_YUZDE']:.1f}%) → Hedef: {it['HEDEF_FIYAT']:.2f} (+{it['HEDEF_YUZDE']:.1f}% · {it['RR']}R)\n"
+                f"📐 D1: {d1_txt} · R1: {r1_txt} · RS: {it['RS_FARK']:+.1f}% · Hacim: {it['HACIM_X']:.1f}x"
+            )
+    else:
+        satirlar.append("\n🛡️ Şu an veto kapılarından geçen Top 5 hissesi bulunmuyor.")
+
+    satirlar.append('\n🌐 <a href="https://shervum.github.io/bist-tarama/">FATHERPRO Canlı Paneli Aç ↗</a>')
+    mesaj = "\n".join(satirlar)
+
+    chat_ids = [c.strip() for c in chat_raw.split(",") if c.strip()]
+    gonderilen = 0
+    for cid in chat_ids:
+        try:
+            resp = requests.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={
+                    "chat_id": cid,
+                    "text": mesaj,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                },
+                timeout=15,
+            )
+            if resp.status_code == 200:
+                gonderilen += 1
+            else:
+                print(f"[TG] Mesaj hatasi (chat {cid}): {resp.status_code} {resp.text[:160]}")
+        except Exception as e:
+            print(f"[TG] Baglanti hatasi (chat {cid}): {e}")
+
+    print(f"[TG] Bildirim tamamlandi | Gonderilen: {gonderilen}/{len(chat_ids)} | Yeni Top5: {len(yeni_top5)} | Kapanis Ozeti: {kapanis_ozeti_gonder}")
 
 
 if __name__ == "__main__":

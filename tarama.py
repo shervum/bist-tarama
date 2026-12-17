@@ -261,22 +261,48 @@ def eksik_gunu_tamamla(df_d, df_h_clean):
     return df_d, False
 
 
-def xu100_20bar_getiri_al() -> float:
+def xu100_bilgileri_al():
+    """XU100 icin (20 bar 4H getiri %, son endeks puani, gunluk degisim %) dondurur."""
+    getiri_20b = 0.0
+    son_fiyat = None
+    gunluk_yuzde = None
     with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
         try:
-            df = yf.download("XU100.IS", period="180d", interval="1h", auto_adjust=False, progress=False)
-            if isinstance(df.columns, pd.MultiIndex):
-                df.columns = df.columns.get_level_values(0)
-            c1 = saatlik_temizle(df)
+            df_h = yf.download("XU100.IS", period="180d", interval="1h", auto_adjust=False, progress=False)
+            if isinstance(df_h.columns, pd.MultiIndex):
+                df_h.columns = df_h.columns.get_level_values(0)
+            c1 = saatlik_temizle(df_h)
             df_4h = saatlikten_4s_yap(c1)
             if df_4h is not None and len(df_4h) > RS_DIRENC_PERIYOT + 1:
                 c_now = float(df_4h["Close"].iloc[-1])
                 c_old = float(df_4h["Close"].iloc[-(RS_DIRENC_PERIYOT + 1)])
                 if c_old > 0:
-                    return (c_now / c_old - 1.0) * 100.0
+                    getiri_20b = (c_now / c_old - 1.0) * 100.0
+
+            df_d = yf.download("XU100.IS", period="15d", interval="1d", auto_adjust=False, progress=False)
+            if isinstance(df_d.columns, pd.MultiIndex):
+                df_d.columns = df_d.columns.get_level_values(0)
+            df_d = df_d[["Close"]].dropna().copy() if (df_d is not None and not df_d.empty and "Close" in df_d.columns) else pd.DataFrame()
+            if not df_d.empty and df_d.index.tz is not None:
+                df_d.index = df_d.index.tz_convert("Europe/Istanbul").tz_localize(None)
+
+            if c1 is not None and not c1.empty:
+                son_fiyat = float(c1["Close"].iloc[-1])
+                son_tarih = c1.index[-1].date()
+                if not df_d.empty:
+                    onceki = df_d[df_d.index.date < son_tarih]
+                    if not onceki.empty:
+                        prev_c = float(onceki["Close"].iloc[-1])
+                        if prev_c > 0:
+                            gunluk_yuzde = (son_fiyat / prev_c - 1.0) * 100.0
+            elif len(df_d) >= 2:
+                son_fiyat = float(df_d["Close"].iloc[-1])
+                prev_c = float(df_d["Close"].iloc[-2])
+                if prev_c > 0:
+                    gunluk_yuzde = (son_fiyat / prev_c - 1.0) * 100.0
         except Exception:
             pass
-    return 0.0
+    return getiri_20b, son_fiyat, gunluk_yuzde
 
 
 # =====================================================================
@@ -842,7 +868,7 @@ def main():
     aktif_4s_saat = 10 if simdi_ist.hour < 14 else 14
 
     print("1) XU100 referans ve BIST hisse listesi aliniyor...")
-    xu100_20b = xu100_20bar_getiri_al()
+    xu100_20b, xu100_fiyat, xu100_gunluk = xu100_bilgileri_al()
     bist_hisseler, yedek_mi = get_all_bist_stocks()
     tickers = [f"{s}.IS" for s in bist_hisseler]
     print(f"   Toplam {len(bist_hisseler)} hisse bulundu.")
@@ -1014,12 +1040,21 @@ def main():
     ana_df = pd.DataFrame(ana_sonuclar).sort_values(by=["_oncelik", "KIRILIM UZAK %", "EMA SIKISMA %"]).reset_index(drop=True) if ana_sonuclar else pd.DataFrame()
     ek_df = pd.DataFrame(ek_sonuclar).sort_values(by=["_ana_var", "_adet", "HACIM ORANI"], ascending=[False, False, False]).reset_index(drop=True) if ek_sonuclar else pd.DataFrame()
 
+    # --- ORTAK ÇIKANLAR (2+ FARKLI TARAMA GRUBUNDA OLANLAR) ---
+    tum_birlesik = _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time)
+    ortak_list = sorted(
+        [x for x in tum_birlesik if len(x["GRUPLAR"]) >= 2],
+        key=lambda x: (-len(x["GRUPLAR"]), -len(x["STRATEJILER"]), x["SEMBOL"]),
+    )
+
     # --- HTML OLUŞTUR ---
     html_icerik = build_full_html(
         ana_df=ana_df, ek_df=ek_df, dk_results=dk_results, dk_multi=dk_multi,
-        td_sonuclar=td_sonuclar, td_ok_1d=td_ok_1d, td_ok_4s=td_ok_4s,
+        td_sonuclar=td_sonuclar, ortak_list=ortak_list,
+        td_ok_1d=td_ok_1d, td_ok_4s=td_ok_4s,
         tamamlanan_gun=tamamlanan_gun, toplam_hisse=len(bist_hisseler),
         tr_time=tr_time, gecen_sure=gecen_sure, xu100_20b=xu100_20b,
+        xu100_fiyat=xu100_fiyat, xu100_gunluk=xu100_gunluk,
         seans_acik=seans_acik, yedek_mi=yedek_mi,
     )
 
@@ -1045,10 +1080,55 @@ def main():
 
 
 def build_full_html(
-    ana_df, ek_df, dk_results, dk_multi, td_sonuclar,
+    ana_df, ek_df, dk_results, dk_multi, td_sonuclar, ortak_list,
     td_ok_1d, td_ok_4s, tamamlanan_gun, toplam_hisse,
-    tr_time, gecen_sure, xu100_20b, seans_acik, yedek_mi,
+    tr_time, gecen_sure, xu100_20b, xu100_fiyat, xu100_gunluk,
+    seans_acik, yedek_mi,
 ):
+    # 0) ORTAK ÇIKANLAR PANELİ (2+ TARAMA GRUBUNDA OLANLAR)
+    ortak_n = len(ortak_list)
+    ortak_3plus = sum(1 for x in ortak_list if len(x["GRUPLAR"]) >= 3)
+    grup_rozet_map = {
+        "ANA": '<span class="badge b-dip">🚀 ANA</span>',
+        "DÜŞEN": '<span class="badge b-sqz">📊 DÜŞEN</span>',
+        "TD": '<span class="badge b-pb">🎯 TD</span>',
+        "EK 4": '<span class="badge b-ema">🧪 EK 4</span>',
+    }
+    ortak_rows = ""
+    if ortak_n > 0:
+        for idx_o, it in enumerate(ortak_list, start=1):
+            g_say = len(it["GRUPLAR"])
+            g_badge = f'<span class="badge b-gold">{g_say}/4 GRUP</span>'
+            g_pills = " ".join(grup_rozet_map.get(g, f'<span class="badge b-dip">{g}</span>') for g in it["GRUPLAR"])
+            st_txt = " · ".join(it["STRATEJILER"])
+            rsi_txt = f"{it['RSI']:.1f}" if isinstance(it["RSI"], (int, float)) else "—"
+            ortak_rows += f"""
+            <tr class="{'row-gold' if g_say >= 3 else ''}">
+              <td class="sub">{idx_o}</td>
+              <td>{make_tv_link(it['SEMBOL'], '240')}<div class="sub">{it['MUM']}</div></td>
+              <td>{g_badge}</td>
+              <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{g_pills}</div></td>
+              <td class="num price">{it['FIYAT']:.2f} ₺</td>
+              <td class="num">{rsi_txt}</td>
+              <td style="color:#cbd5e1;font-size:12px;">{st_txt}</td>
+            </tr>"""
+        ortak_tablo = f"""
+        <div class="twrap"><table class="tbl">
+          <thead><tr>
+            <th>#</th><th>SEMBOL</th><th>ONAY</th><th>ORTAK GRUPLAR</th>
+            <th class="num">FİYAT</th><th class="num">RSI 14</th><th>STRATEJİLER</th>
+          </tr></thead><tbody>{ortak_rows}</tbody></table></div>"""
+    else:
+        ortak_tablo = '<div class="empty">⭐ Şu an birden fazla tarama grubunda ortak çıkan hisse bulunamadı.</div>'
+
+    # BIST100 canlı günlük yüzde rozeti
+    if xu100_fiyat is not None and xu100_gunluk is not None:
+        xu_cls = "xu-pos" if xu100_gunluk > 0 else ("xu-neg" if xu100_gunluk < 0 else "xu-flat")
+        xu_ok = "▲" if xu100_gunluk > 0 else ("▼" if xu100_gunluk < 0 else "•")
+        bist100_rozet = f'<span class="xu-pill {xu_cls}">BIST100: {xu100_fiyat:,.0f} ({xu_ok} {xu100_gunluk:+.2f}%)</span>'.replace(",", ".")
+    else:
+        bist100_rozet = '<span class="xu-pill xu-flat">BIST100: —</span>'
+
     # 1) ANA PANEL (DİP + EMA)
     ana_n = len(ana_df)
     cifte_n = int((ana_df["_tip"] == "CIFTE_ONAY").sum()) if ana_n else 0
@@ -1228,7 +1308,8 @@ def build_full_html(
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BIST Canlı Tarama Merkezi</title>
+  <meta http-equiv="refresh" content="300" />
+  <title>FATHERPRO TARAMA MERKEZİ</title>
   <style>
     * {{ box-sizing: border-box; }}
     body {{
@@ -1260,6 +1341,11 @@ def build_full_html(
     .live-pill {{ font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; }}
     .live-on {{ background: rgba(16,185,129,.18); color: #34d399; border: 1px solid rgba(16,185,129,.4); }}
     .live-off {{ background: rgba(148,163,184,.14); color: #94a3b8; border: 1px solid rgba(148,163,184,.3); }}
+    .xu-pill {{ font-size: 12px; font-weight: 800; padding: 4px 11px; border-radius: 999px; font-variant-numeric: tabular-nums; }}
+    .xu-pos {{ background: rgba(16,185,129,.2); color: #34d399; border: 1px solid rgba(16,185,129,.45); }}
+    .xu-neg {{ background: rgba(239,68,68,.2); color: #f87171; border: 1px solid rgba(239,68,68,.45); }}
+    .xu-flat {{ background: rgba(148,163,184,.16); color: #cbd5e1; border: 1px solid rgba(148,163,184,.35); }}
+    .panel-gold {{ border: 1px solid rgba(245,158,11,.48); background: linear-gradient(145deg, #12121f 0%, #15141f 100%); }}
     .container {{ max-width: 1320px; margin: 0 auto; padding: 16px 14px 48px 14px; display: flex; flex-direction: column; gap: 20px; }}
     .warn {{ background: rgba(245,158,11,.14); border: 1px solid rgba(245,158,11,.4); color: #fbbf24; padding: 10px 14px; border-radius: 10px; font-size: 13px; }}
     .panel {{
@@ -1322,10 +1408,11 @@ def build_full_html(
   <div class="topbar">
     <div class="topbar-in">
       <div class="brand">
-        📡 BIST CANLI TARAMA MERKEZİ {seans_rozet}
+        📡 FATHERPRO TARAMA MERKEZİ {bist100_rozet} {seans_rozet}
         <span style="font-size:12px;font-weight:500;color:#94a3b8;">🕒 {tr_time} (30 dk otomatik)</span>
       </div>
       <div class="nav">
+        <a href="#ortak" style="border-color:rgba(245,158,11,.5);color:#fcd34d;">⭐ Ortak ({ortak_n})</a>
         <a href="#ana">🚀 Dip &amp; EMA ({ana_n})</a>
         <a href="#dusen">📊 Düşen Kırılımı ({dk_toplam_hits})</a>
         <a href="#td">🎯 TD Sequential ({len(td_sonuclar)})</a>
@@ -1336,6 +1423,15 @@ def build_full_html(
 
   <div class="container">
     {uyari}
+
+    <!-- 0) ORTAK ÇIKANLAR (TÜM TARAMALARIN KESİŞİMİ) -->
+    <section class="panel panel-gold" id="ortak">
+      <div class="phdr">
+        <div class="ptitle" style="color:#fcd34d;">⭐ ORTAK ÇIKANLAR (TÜM TARAMALARIN KESİŞİMİ)</div>
+        <div class="pmeta">En az 2 farklı tarama grubunda birden sinyal veren güçlü hisseler · 3+ Grup: <b>{ortak_3plus}</b> · Toplam Ortak: <b>{ortak_n}</b></div>
+      </div>
+      {ortak_tablo}
+    </section>
 
     <!-- 1) ANA TARAMA: DİP TARAMA + EMA SIKIŞMA -->
     <section class="panel" id="ana">
@@ -1409,7 +1505,7 @@ def build_full_html(
     </section>
 
     <div class="footer">
-      BIST Master Otomatik Tarama · GitHub Actions ile hafta içi her 30 dakikada bir güncellenir · Veriler Yahoo Finance (~15 dk gecikmeli)
+      FATHERPRO TARAMA MERKEZİ · GitHub Actions ile hafta içi her 30 dakikada bir güncellenir · Sayfa 5 dk'da bir otomatik yenilenir · Veriler Yahoo Finance (~15 dk gecikmeli)
     </div>
   </div>
 

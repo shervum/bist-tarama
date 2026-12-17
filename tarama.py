@@ -267,21 +267,47 @@ def eksik_gunu_tamamla(df_d, df_h_clean):
     return df_d, False
 
 
-def onceki_durum_yukle() -> dict:
-    """Onceki taramadan aktif kalan hisselerin ilk tespit saatini ve fiyatini yukler."""
+def _state_zamani_coz(val) -> datetime:
     try:
-        r = requests.get(
-            f"{STATE_URL}?t={int(time.time())}",
-            headers={"User-Agent": "Mozilla/5.0", "Cache-Control": "no-cache"},
-            timeout=15,
-        )
-        if r.status_code == 200:
-            data = r.json()
-            if isinstance(data, dict) and isinstance(data.get("active"), dict):
-                return data["active"]
+        return datetime.strptime(str(val).strip(), "%d.%m.%Y %H:%M")
     except Exception:
-        pass
-    return {}
+        return datetime.min
+
+
+def onceki_durum_yukle() -> dict:
+    """Yerel cache (state.json) ve canli GitHub Pages state.json kaynaklarindan en guncelini yukler."""
+    adaylar = []
+
+    # 1) Yerel GitHub Actions cache'den restore edilen state.json
+    if os.path.exists("state.json"):
+        try:
+            with open("state.json", "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("active"), dict) and data["active"]:
+                adaylar.append((_state_zamani_coz(data.get("updated_at")), "cache", data["active"]))
+        except Exception:
+            pass
+
+    # 2) Canli GitHub Pages state.json (yedek + capraz kontrol, 2 deneme)
+    for _ in range(2):
+        try:
+            r = requests.get(
+                f"{STATE_URL}?t={int(time.time())}",
+                headers={"User-Agent": "Mozilla/5.0", "Cache-Control": "no-cache"},
+                timeout=15,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                if isinstance(data, dict) and isinstance(data.get("active"), dict) and data["active"]:
+                    adaylar.append((_state_zamani_coz(data.get("updated_at")), "pages", data["active"]))
+                break
+        except Exception:
+            time.sleep(1.0)
+
+    if not adaylar:
+        return {}
+    adaylar.sort(key=lambda x: x[0], reverse=True)
+    return adaylar[0][2]
 
 
 def durum_dosyasi_kaydet(aktif_durum: dict, tr_time: str, yol: str = "_site/state.json"):
@@ -1572,6 +1598,7 @@ def main():
     with open("_site/index.html", "w", encoding="utf-8") as f:
         f.write(html_icerik)
     durum_dosyasi_kaydet(new_state, tr_time, "_site/state.json")
+    durum_dosyasi_kaydet(new_state, tr_time, "state.json")
 
     # --- GOOGLE E-TABLOLAR OTOMATİK AKTARIM (SADECE 14:00 & 18:15 KAPANIŞLARINDA KAYIT) ---
     google_sheets_aktar(
@@ -1946,19 +1973,18 @@ def build_full_html(
 ):
     def fiyat_15m_html(sym: str, ilk_fiyat: float, ilk_saat: str = "") -> str:
         f15 = fiyat_15m_map.get(sym)
+        kisa_saat = f" ({ilk_saat[-5:]})" if ilk_saat else ""
         if not f15:
-            saat_ek = f" · {ilk_saat[-5:]}" if ilk_saat else ""
-            return f"{ilk_fiyat:.2f} ₺<div class='sub'>İlk Tespit{saat_ek}</div>"
+            return f"<span class='mono'>{ilk_fiyat:.2f} ₺</span><div class='sub'>İlk{kisa_saat}</div>"
         f_canli = f15["fiyat"]
         gp = f15.get("gunluk_pct")
         gp_h = f' <span class="{"dist-pos" if gp>=0 else "dist-neg"}" style="font-size:11px;">({gp:+.2f}%)</span>' if gp is not None else ""
-        s15 = f" · 15dk:{f15['saat']}" if f15.get("saat") else ""
+        s15_tip = f"15dk gecikmeli veri saati: {f15['saat']}" if f15.get("saat") else "15dk gecikmeli fiyat"
         fark_html = ""
         if ilk_fiyat > 0 and abs(f_canli - ilk_fiyat) >= 0.01:
             fk = (f_canli / ilk_fiyat - 1.0) * 100.0
             fark_html = f' <span class="{"dist-pos" if fk>=0 else "dist-neg"}">({fk:+.1f}%)</span>'
-        kisa_saat = f" ({ilk_saat[-5:]})" if ilk_saat else ""
-        return f"{f_canli:.2f} ₺{gp_h}<div class='sub'>İlk{kisa_saat}: {ilk_fiyat:.2f} ₺{fark_html}{s15}</div>"
+        return f"<span class='mono' title='{s15_tip}'>{f_canli:.2f} ₺</span>{gp_h}<div class='sub'>İlk{kisa_saat}: <span class='mono'>{ilk_fiyat:.2f} ₺</span>{fark_html}</div>"
 
     # 0) ORTAK ÇIKANLAR PANELİ (2+ TARAMA GRUBUNDA OLANLAR)
     ortak_n = len(ortak_list)
@@ -2195,7 +2221,7 @@ def build_full_html(
                 f'<span class="{"dist-pos" if gp >= 0 else "dist-neg"}" style="font-size:12.5px;">{gp:+.2f}%</span>'
                 if gp is not None else ""
             )
-            s15_etiket = f" ({it['SAAT_15M']})" if it.get("SAAT_15M") else ""
+            s15_tip = f"15dk gecikmeli veri: {it['SAAT_15M']}" if it.get("SAAT_15M") else "15dk gecikmeli fiyat"
             ilk_f = it["TARAMA_FIYATI"]
             ilk_fark_html = ""
             if ilk_f > 0 and abs(it["FIYAT"] - ilk_f) >= 0.01:
@@ -2207,9 +2233,9 @@ def build_full_html(
                 <div class="t5-left">
                   <span class="t5-rank">#{sira}</span>
                   {make_tv_link(it['SEMBOL'], 'D', 't5-sym')}
-                  <span class="t5-price">15dk{s15_etiket}: {it['FIYAT']:.2f} ₺</span>
+                  <span class="t5-price mono" title="{s15_tip}">{it['FIYAT']:.2f} ₺</span>
                   {gp_badge}
-                  <span class="sub" style="background:rgba(30,41,59,.8);padding:3px 8px;border-radius:6px;color:#cbd5e1;">İlk Tespit ({it['MUM']}): <b>{ilk_f:.2f} ₺</b>{ilk_fark_html}</span>
+                  <span class="t5-first">İlk Tespit ({it['MUM']}): <b class="mono">{ilk_f:.2f} ₺</b>{ilk_fark_html}</span>
                   <span class="badge b-gold">{it['DERECE']}</span>
                   {div_pill}
                 </div>
@@ -2247,147 +2273,202 @@ def build_full_html(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="refresh" content="300" />
   <title>FATHERPRO TARAMA MERKEZİ</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
   <style>
+    :root {{
+      --bg: #040406;
+      --surface: #0a0a0d;
+      --surface-2: #111116;
+      --surface-3: #17171e;
+      --border: rgba(255, 255, 255, 0.075);
+      --border-hi: rgba(255, 255, 255, 0.16);
+      --text: #fafafa;
+      --text-2: #a1a1aa;
+      --muted: #6e6e7a;
+      --green: #10b981;
+      --red: #f43f5e;
+      --gold: #f59e0b;
+      --cyan: #22d3ee;
+    }}
     * {{ box-sizing: border-box; }}
+    html {{ scroll-behavior: smooth; }}
     body {{
       margin: 0; padding: 0;
-      background: #070b14;
-      color: #e2e8f0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-      line-height: 1.45;
+      background: radial-gradient(1200px 500px at 50% -120px, rgba(255,255,255,0.035), transparent 70%), var(--bg);
+      color: var(--text);
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.48;
+      -webkit-font-smoothing: antialiased;
     }}
+    ::-webkit-scrollbar {{ width: 8px; height: 8px; }}
+    ::-webkit-scrollbar-track {{ background: #07070a; }}
+    ::-webkit-scrollbar-thumb {{ background: #22222c; border-radius: 99px; }}
+    ::-webkit-scrollbar-thumb:hover {{ background: #343444; }}
+    .mono {{ font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-variant-numeric: tabular-nums; }}
     .topbar {{
       position: sticky; top: 0; z-index: 50;
-      background: rgba(11, 16, 32, 0.92);
-      backdrop-filter: blur(10px);
-      border-bottom: 1px solid #1e293b;
+      background: rgba(5, 5, 8, 0.84);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-bottom: 1px solid var(--border);
       padding: 12px 18px;
     }}
     .topbar-in {{
-      max-width: 1320px; margin: 0 auto;
+      max-width: 1340px; margin: 0 auto;
       display: flex; justify-content: space-between; align-items: center;
       flex-wrap: wrap; gap: 10px;
     }}
-    .brand {{ font-size: 17px; font-weight: 800; color: #f8fafc; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+    .brand {{ font-size: 16px; font-weight: 800; letter-spacing: -0.02em; color: #ffffff; display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }}
     .nav {{ display: flex; flex-wrap: wrap; gap: 6px; }}
     .nav a {{
-      color: #cbd5e1; text-decoration: none; font-size: 12px; font-weight: 600;
-      background: #161f33; border: 1px solid #26334d; padding: 6px 11px; border-radius: 999px;
+      color: #d4d4d8; text-decoration: none; font-size: 12px; font-weight: 600;
+      background: var(--surface-2); border: 1px solid var(--border); padding: 6px 12px; border-radius: 999px;
+      transition: all .15s ease;
     }}
-    .nav a.nav-gold {{ border-color: rgba(245,158,11,.5); color: #fcd34d; }}
-    .nav a.nav-ai {{ border-color: rgba(56,189,248,.55); color: #38bdf8; }}
-    .nav a.nav-excel {{ border-color: rgba(16,185,129,.5); color: #34d399; }}
-    .nav a:hover {{ background: #38bdf8; color: #070b14; border-color: #38bdf8; }}
-    .nav a.nav-gold:hover {{ background: #f59e0b; color: #070b14; border-color: #f59e0b; }}
-    .nav a.nav-excel:hover {{ background: #10b981; color: #052e16; border-color: #10b981; }}
-    .live-pill {{ font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; }}
-    .live-on {{ background: rgba(16,185,129,.18); color: #34d399; border: 1px solid rgba(16,185,129,.4); }}
-    .live-off {{ background: rgba(148,163,184,.14); color: #94a3b8; border: 1px solid rgba(148,163,184,.3); }}
-    .xu-pill {{ font-size: 12px; font-weight: 800; padding: 4px 11px; border-radius: 999px; font-variant-numeric: tabular-nums; }}
-    .xu-pos {{ background: rgba(16,185,129,.2); color: #34d399; border: 1px solid rgba(16,185,129,.45); }}
-    .xu-neg {{ background: rgba(239,68,68,.2); color: #f87171; border: 1px solid rgba(239,68,68,.45); }}
-    .xu-flat {{ background: rgba(148,163,184,.16); color: #cbd5e1; border: 1px solid rgba(148,163,184,.35); }}
-    .panel-gold {{ border: 1px solid rgba(245,158,11,.48); background: linear-gradient(145deg, #12121f 0%, #15141f 100%); }}
-    .container {{ max-width: 1320px; margin: 0 auto; padding: 16px 14px 48px 14px; display: flex; flex-direction: column; gap: 20px; }}
-    .warn {{ background: rgba(245,158,11,.14); border: 1px solid rgba(245,158,11,.4); color: #fbbf24; padding: 10px 14px; border-radius: 10px; font-size: 13px; }}
+    .nav a.nav-gold {{ border-color: rgba(245,158,11,.35); color: #fbbf24; background: rgba(245,158,11,.06); }}
+    .nav a.nav-ai {{ border-color: rgba(34,211,238,.38); color: #22d3ee; background: rgba(34,211,238,.06); }}
+    .nav a.nav-excel {{ border-color: rgba(16,185,129,.38); color: #34d399; background: rgba(16,185,129,.07); }}
+    .nav a:hover {{ background: #fafafa; color: #050507; border-color: #fafafa; }}
+    .nav a.nav-gold:hover {{ background: #f59e0b; color: #050507; border-color: #f59e0b; }}
+    .nav a.nav-ai:hover {{ background: #22d3ee; color: #050507; border-color: #22d3ee; }}
+    .nav a.nav-excel:hover {{ background: #10b981; color: #041d12; border-color: #10b981; }}
+    .live-pill {{ font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; letter-spacing: 0.03em; }}
+    .live-on {{ background: rgba(16,185,129,.14); color: #34d399; border: 1px solid rgba(16,185,129,.35); }}
+    .live-off {{ background: rgba(255,255,255,.05); color: #a1a1aa; border: 1px solid var(--border); }}
+    .xu-pill {{ font-family: "JetBrains Mono", monospace; font-size: 11.5px; font-weight: 700; padding: 4px 11px; border-radius: 999px; font-variant-numeric: tabular-nums; }}
+    .xu-pos {{ background: rgba(16,185,129,.14); color: #34d399; border: 1px solid rgba(16,185,129,.38); }}
+    .xu-neg {{ background: rgba(244,63,94,.14); color: #fb7185; border: 1px solid rgba(244,63,94,.38); }}
+    .xu-flat {{ background: rgba(255,255,255,.06); color: #d4d4d8; border: 1px solid var(--border); }}
+    .container {{ max-width: 1340px; margin: 0 auto; padding: 20px 16px 56px 16px; display: flex; flex-direction: column; gap: 18px; }}
+    .warn {{ background: rgba(245,158,11,.09); border: 1px solid rgba(245,158,11,.35); color: #fbbf24; padding: 10px 14px; border-radius: 12px; font-size: 13px; }}
     .panel {{
-      background: linear-gradient(145deg, #0b1120 0%, #111827 100%);
-      border: 1px solid #1f2937; border-radius: 16px; padding: 18px 20px;
-      box-shadow: 0 12px 32px rgba(0,0,0,.4);
-      scroll-margin-top: 76px;
+      background: var(--surface);
+      border: 1px solid var(--border); border-radius: 16px; padding: 20px 22px;
+      box-shadow: 0 16px 40px rgba(0,0,0,.55);
+      scroll-margin-top: 78px;
     }}
-    .phdr {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding-bottom: 13px; border-bottom: 1px solid #1f2937; margin-bottom: 14px; }}
-    .ptitle {{ font-size: 18px; font-weight: 700; color: #f8fafc; }}
-    .pmeta {{ font-size: 12px; color: #94a3b8; }}
-    .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-bottom: 14px; }}
-    .kpi {{ background: rgba(30,41,59,.52); border: 1px solid #1e293b; border-radius: 12px; padding: 10px 12px; }}
-    .kpi-gold {{ background: rgba(245,158,11,.1); border-color: rgba(245,158,11,.35); }}
-    .kl {{ font-size: 10.5px; text-transform: uppercase; letter-spacing: .5px; color: #94a3b8; }}
-    .kv {{ font-size: 20px; font-weight: 700; margin-top: 2px; color: #f8fafc; }}
-    .filters {{ display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 12px; }}
-    .fbtn {{ background: #1e293b; color: #cbd5e1; border: 1px solid #334155; border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }}
-    .fbtn.active {{ background: #38bdf8; color: #070b14; border-color: #38bdf8; }}
-    .twrap {{ overflow-x: auto; border-radius: 12px; border: 1px solid #1e293b; background: rgba(15,23,42,.78); }}
+    .panel-gold {{ border-color: rgba(245,158,11,.28); background: linear-gradient(180deg, rgba(245,158,11,.045) 0%, var(--surface) 45%); }}
+    .panel-ai {{ border-color: rgba(34,211,238,.28); background: linear-gradient(180deg, rgba(34,211,238,.045) 0%, var(--surface) 38%); }}
+    .phdr {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }}
+    .ptitle {{ font-size: 16.5px; font-weight: 800; letter-spacing: -0.015em; color: #ffffff; }}
+    .pmeta {{ font-size: 12px; color: var(--text-2); }}
+    .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 10px; margin-bottom: 16px; }}
+    .kpi {{ background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 11px 14px; }}
+    .kpi-gold {{ background: rgba(245,158,11,.07); border-color: rgba(245,158,11,.28); }}
+    .kl {{ font-size: 10px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 600; }}
+    .kv {{ font-family: "JetBrains Mono", monospace; font-size: 20px; font-weight: 700; margin-top: 3px; color: #ffffff; }}
+    .filters {{ display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 14px; }}
+    .fbtn {{
+      background: var(--surface-2); color: #d4d4d8; border: 1px solid var(--border);
+      border-radius: 999px; padding: 6px 13px; font-size: 12px; font-weight: 600; cursor: pointer;
+      transition: all .14s ease;
+    }}
+    .fbtn:hover {{ border-color: var(--border-hi); color: #ffffff; }}
+    .fbtn.active {{ background: #fafafa; color: #050507; border-color: #fafafa; }}
+    .twrap {{ overflow-x: auto; border-radius: 12px; border: 1px solid var(--border); background: #070709; }}
     .tbl {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
-    .tbl thead th {{ text-align: left; padding: 10px 12px; font-size: 11px; color: #94a3b8; background: #0f172a; border-bottom: 1px solid #1e293b; white-space: nowrap; }}
-    .tbl tbody td {{ padding: 10px 12px; border-bottom: 1px solid rgba(30,41,59,.8); vertical-align: middle; white-space: nowrap; }}
+    .tbl thead th {{
+      text-align: left; padding: 11px 13px; font-size: 10.5px; font-weight: 700;
+      letter-spacing: 0.06em; text-transform: uppercase;
+      color: var(--muted); background: #0d0d11; border-bottom: 1px solid var(--border); white-space: nowrap;
+    }}
+    .tbl tbody td {{ padding: 11px 13px; border-bottom: 1px solid rgba(255,255,255,0.045); vertical-align: middle; white-space: nowrap; }}
     .tbl tbody tr:last-child td {{ border-bottom: none; }}
-    .tbl tbody tr:hover {{ background: rgba(56,189,248,.06); }}
-    .row-gold {{ background: rgba(245,158,11,.07) !important; }}
-    .num {{ text-align: right !important; font-variant-numeric: tabular-nums; }}
-    .sym-link {{ color: #38bdf8; font-weight: 700; text-decoration: none; font-size: 13.5px; }}
-    .sym-link:hover {{ color: #7dd3fc; text-decoration: underline; }}
-    .price {{ font-weight: 700; color: #f8fafc; }}
-    .sub {{ font-size: 11px; color: #64748b; margin-top: 2px; }}
-    .badge {{ display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; }}
-    .b-gold {{ background: rgba(245,158,11,.2); color: #fcd34d; border: 1px solid rgba(245,158,11,.5); }}
-    .b-dip {{ background: rgba(56,189,248,.16); color: #38bdf8; border: 1px solid rgba(56,189,248,.38); }}
-    .b-ema {{ background: rgba(167,139,250,.16); color: #c4b5fd; border: 1px solid rgba(167,139,250,.38); }}
-    .b-pb {{ background: rgba(16,185,129,.16); color: #34d399; border: 1px solid rgba(16,185,129,.4); }}
-    .b-sqz {{ background: rgba(249,115,22,.16); color: #fb923c; border: 1px solid rgba(249,115,22,.4); }}
-    .b-rs {{ background: rgba(236,72,153,.16); color: #f472b6; border: 1px solid rgba(236,72,153,.4); }}
-    .b-div {{ background: rgba(45,212,191,.16); color: #2dd4bf; border: 1px solid rgba(45,212,191,.4); }}
-    .ana-tag {{ font-size: 10px; font-weight: 700; color: #fcd34d; background: rgba(245,158,11,.15); border: 1px solid rgba(245,158,11,.35); padding: 1px 6px; border-radius: 6px; margin-left: 4px; }}
+    .tbl tbody tr:hover {{ background: rgba(255,255,255,0.032); }}
+    .row-gold {{ background: rgba(245,158,11,.055) !important; }}
+    .num {{ text-align: right !important; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }}
+    .sym-link {{ color: #fafafa; font-weight: 700; text-decoration: none; font-size: 13.5px; letter-spacing: 0.01em; }}
+    .sym-link:hover {{ color: var(--cyan); text-decoration: underline; }}
+    .price {{ font-weight: 700; color: #ffffff; }}
+    .sub {{ font-size: 11px; color: var(--muted); margin-top: 2px; font-family: "Inter", sans-serif; }}
+    .badge {{ display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.02em; }}
+    .b-gold {{ background: rgba(245,158,11,.14); color: #fbbf24; border: 1px solid rgba(245,158,11,.38); }}
+    .b-dip {{ background: rgba(34,211,238,.12); color: #22d3ee; border: 1px solid rgba(34,211,238,.32); }}
+    .b-ema {{ background: rgba(168,85,247,.14); color: #c084fc; border: 1px solid rgba(168,85,247,.34); }}
+    .b-pb {{ background: rgba(16,185,129,.14); color: #34d399; border: 1px solid rgba(16,185,129,.35); }}
+    .b-sqz {{ background: rgba(244,63,94,.14); color: #fb7185; border: 1px solid rgba(244,63,94,.36); }}
+    .b-rs {{ background: rgba(236,72,153,.14); color: #f472b6; border: 1px solid rgba(236,72,153,.35); }}
+    .b-div {{ background: rgba(45,212,191,.13); color: #2dd4bf; border: 1px solid rgba(45,212,191,.34); }}
+    .ana-tag {{ font-size: 10px; font-weight: 700; color: #fbbf24; background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.32); padding: 1px 6px; border-radius: 6px; margin-left: 4px; }}
     .dot-new {{ font-size: 11px; font-weight: 700; color: #34d399; }}
     .dot-prev {{ font-size: 11px; font-weight: 600; color: #fbbf24; }}
     .vol-hi {{ font-size: 11px; font-weight: 700; color: #fb923c; }}
-    .empty, .empty-row {{ text-align: center; padding: 24px 14px !important; color: #94a3b8; font-size: 13px; }}
-    .multi-box {{ background: #131a2c; border: 1px solid rgba(245,158,11,.38); border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }}
-    .multi-title {{ font-size: 12.5px; font-weight: 700; color: #fcd34d; margin-bottom: 9px; }}
+    .empty, .empty-row {{ text-align: center; padding: 26px 14px !important; color: var(--muted); font-size: 13px; }}
+    .multi-box {{ background: var(--surface-2); border: 1px solid rgba(245,158,11,.28); border-radius: 12px; padding: 13px 15px; margin-bottom: 14px; }}
+    .multi-title {{ font-size: 12px; font-weight: 700; color: #fbbf24; margin-bottom: 9px; letter-spacing: 0.03em; }}
     .multi-grid {{ display: flex; flex-wrap: wrap; gap: 8px; }}
-    .multi-chip {{ background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 5px 10px; font-size: 12px; }}
-    .multi-tfs {{ color: #94a3b8; font-size: 11px; margin-left: 4px; }}
-    .dk-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }}
-    .dk-card {{ background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; overflow: hidden; }}
-    .dk-chdr {{ display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; background: #162033; font-size: 12.5px; font-weight: 700; }}
-    .dk-badge {{ font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }}
+    .multi-chip {{ background: #07070a; border: 1px solid var(--border); border-radius: 8px; padding: 5px 10px; font-size: 12px; }}
+    .multi-tfs {{ color: var(--muted); font-size: 11px; margin-left: 4px; }}
+    .dk-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(265px, 1fr)); gap: 14px; }}
+    .dk-card {{ background: #070709; border: 1px solid var(--border); border-radius: 13px; overflow: hidden; }}
+    .dk-chdr {{ display: flex; justify-content: space-between; align-items: center; padding: 10px 13px; background: var(--surface-2); font-size: 12px; font-weight: 700; letter-spacing: 0.03em; }}
+    .dk-badge {{ font-family: "JetBrains Mono", monospace; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }}
     .dist-pos {{ color: #34d399; font-weight: 700; }}
-    .dist-neg {{ color: #f87171; font-weight: 700; }}
+    .dist-neg {{ color: #fb7185; font-weight: 700; }}
     .excel-cta {{
       display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;
-      background: linear-gradient(135deg, rgba(16,185,129,.14) 0%, rgba(15,23,42,.92) 100%);
-      border: 1px solid rgba(16,185,129,.45); border-radius: 16px; padding: 18px 22px;
+      background: linear-gradient(135deg, rgba(16,185,129,.09) 0%, var(--surface) 60%);
+      border: 1px solid rgba(16,185,129,.3); border-radius: 16px; padding: 20px 24px;
     }}
     .excel-btn {{
       display: inline-flex; align-items: center; gap: 8px;
-      background: linear-gradient(135deg, #10b981 0%, #059669 100%);
-      color: #052e16 !important; text-decoration: none; font-weight: 800; font-size: 14px;
-      padding: 11px 20px; border-radius: 10px; box-shadow: 0 6px 20px rgba(16,185,129,.3);
-      transition: transform .15s ease;
+      background: #10b981; color: #041d12 !important; text-decoration: none; font-weight: 800; font-size: 13.5px;
+      padding: 11px 22px; border-radius: 10px; box-shadow: 0 8px 24px rgba(16,185,129,.22);
+      transition: all .15s ease;
     }}
-    .excel-btn:hover {{ transform: translateY(-1px); filter: brightness(1.06); }}
-    .panel-ai {{ border: 1px solid rgba(56,189,248,.45); background: linear-gradient(145deg, #091326 0%, #0f172a 100%); }}
-    .t5-grid {{ display: flex; flex-direction: column; gap: 12px; }}
-    .t5-card {{ background: rgba(15, 23, 42, 0.85); border: 1px solid #1e293b; border-radius: 13px; padding: 14px 16px; }}
-    .t5-card:hover {{ border-color: rgba(56,189,248,.45); }}
-    .t5-top {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }}
-    .t5-left {{ display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }}
-    .t5-rank {{ font-size: 13px; font-weight: 800; color: #070b14; background: #38bdf8; padding: 2px 8px; border-radius: 7px; }}
-    .t5-sym {{ font-size: 16px; font-weight: 800; color: #f8fafc; text-decoration: none; }}
-    .t5-sym:hover {{ color: #38bdf8; text-decoration: underline; }}
-    .t5-price {{ font-size: 14px; font-weight: 700; color: #cbd5e1; font-variant-numeric: tabular-nums; }}
-    .t5-score {{ font-size: 18px; font-weight: 800; padding: 4px 12px; border-radius: 10px; border: 1.5px solid #38bdf8; background: rgba(15,23,42,.9); font-variant-numeric: tabular-nums; }}
-    .t5-score span {{ font-size: 11px; opacity: .7; margin-left: 1px; }}
-    .t5-metrics {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 6px 12px; font-size: 12px; color: #cbd5e1; background: rgba(30,41,59,.45); padding: 9px 12px; border-radius: 9px; margin-bottom: 9px; }}
-    .t5-metrics span {{ color: #94a3b8; }}
-    .t5-groups {{ display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-bottom: 8px; }}
-    .t5-comment {{ font-size: 12.5px; color: #e2e8f0; margin-bottom: 4px; }}
+    .excel-btn:hover {{ background: #34d399; transform: translateY(-1px); }}
+    .t5-grid {{ display: flex; flex-direction: column; gap: 13px; }}
+    .t5-card {{
+      background: #0d0d11; border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px;
+      transition: border-color .15s ease;
+    }}
+    .t5-card:hover {{ border-color: rgba(34,211,238,.38); }}
+    .t5-top {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }}
+    .t5-left {{ display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }}
+    .t5-rank {{ font-family: "JetBrains Mono", monospace; font-size: 12.5px; font-weight: 800; color: #050507; background: #fafafa; padding: 2px 8px; border-radius: 7px; }}
+    .t5-sym {{ font-size: 16.5px; font-weight: 800; color: #ffffff; text-decoration: none; letter-spacing: -0.01em; }}
+    .t5-sym:hover {{ color: var(--cyan); text-decoration: underline; }}
+    .t5-price {{ font-size: 14.5px; font-weight: 700; color: #ffffff; }}
+    .t5-first {{
+      font-size: 11.5px; color: #a1a1aa;
+      background: rgba(255,255,255,.045); border: 1px solid var(--border);
+      padding: 3px 9px; border-radius: 7px;
+    }}
+    .t5-first b {{ color: #fafafa; }}
+    .t5-score {{
+      font-family: "JetBrains Mono", monospace; font-size: 18px; font-weight: 800;
+      padding: 4px 13px; border-radius: 10px; border: 1.5px solid var(--cyan);
+      background: #060608; font-variant-numeric: tabular-nums;
+    }}
+    .t5-score span {{ font-size: 11px; opacity: .65; margin-left: 1px; }}
+    .t5-metrics {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 7px 14px; font-size: 12px; color: #d4d4d8;
+      background: #070709; border: 1px solid rgba(255,255,255,.05);
+      padding: 11px 13px; border-radius: 10px; margin-bottom: 10px;
+    }}
+    .t5-metrics span {{ color: var(--muted); }}
+    .t5-groups {{ display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }}
+    .t5-comment {{ font-size: 12.5px; color: #e4e4e7; margin-bottom: 5px; }}
     .t5-warn {{ font-size: 11.5px; color: #fbbf24; }}
     .t5-clean {{ font-size: 11.5px; color: #34d399; }}
     .mkt-card {{
-      border-radius: 16px; padding: 16px 20px;
-      border: 1px solid #334155; background: linear-gradient(135deg, #0b1325 0%, #111a2e 100%);
-      box-shadow: 0 10px 28px rgba(0,0,0,.38);
+      border-radius: 16px; padding: 18px 22px;
+      border: 1px solid var(--border); border-left-width: 4px;
+      background: var(--surface);
+      box-shadow: 0 16px 40px rgba(0,0,0,.55);
     }}
-    .mkt-guclu {{ border-color: rgba(16,185,129,.5); background: linear-gradient(135deg, rgba(16,185,129,.10) 0%, #0d1526 100%); }}
-    .mkt-bekle {{ border-color: rgba(245,158,11,.48); background: linear-gradient(135deg, rgba(245,158,11,.10) 0%, #0d1526 100%); }}
-    .mkt-zayif {{ border-color: rgba(239,68,68,.5); background: linear-gradient(135deg, rgba(239,68,68,.12) 0%, #0d1526 100%); }}
-    .mkt-top {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }}
-    .mkt-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 8px; margin-bottom: 10px; }}
-    .mkt-box {{ background: rgba(15,23,42,.75); border: 1px solid #1e293b; border-radius: 10px; padding: 8px 11px; font-size: 12px; }}
-    .mkt-box span {{ display: block; font-size: 10px; color: #94a3b8; text-transform: uppercase; letter-spacing: .4px; }}
-    .mkt-box b {{ font-size: 13px; color: #f8fafc; }}
-    .footer {{ text-align: center; font-size: 11.5px; color: #64748b; padding-top: 4px; }}
+    .mkt-guclu {{ border-color: rgba(16,185,129,.25); border-left-color: #10b981; background: linear-gradient(90deg, rgba(16,185,129,.07) 0%, var(--surface) 45%); }}
+    .mkt-bekle {{ border-color: rgba(245,158,11,.26); border-left-color: #f59e0b; background: linear-gradient(90deg, rgba(245,158,11,.07) 0%, var(--surface) 45%); }}
+    .mkt-zayif {{ border-color: rgba(244,63,94,.28); border-left-color: #f43f5e; background: linear-gradient(90deg, rgba(244,63,94,.08) 0%, var(--surface) 45%); }}
+    .mkt-top {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }}
+    .mkt-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 9px; margin-bottom: 12px; }}
+    .mkt-box {{ background: #070709; border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; font-size: 12px; }}
+    .mkt-box span {{ display: block; font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 2px; }}
+    .mkt-box b {{ font-family: "JetBrains Mono", monospace; font-size: 12.5px; color: #fafafa; }}
+    .footer {{ text-align: center; font-size: 11.5px; color: var(--muted); padding-top: 8px; }}
   </style>
 </head>
 <body>

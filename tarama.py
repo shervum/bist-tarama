@@ -355,6 +355,104 @@ def _rsi_pozitif_uyumsuzluk_bul(df: pd.DataFrame):
     return False, ""
 
 
+def hesapla_macd(close: pd.Series, fast: int = 12, slow: int = 26, sig: int = 9):
+    ema_f = hesapla_ema(close, fast)
+    ema_s = hesapla_ema(close, slow)
+    macd_line = ema_f - ema_s
+    sig_line = hesapla_ema(macd_line, sig)
+    hist = macd_line - sig_line
+    return macd_line, sig_line, hist
+
+
+def hesapla_atr_wilder(df: pd.DataFrame, period: int = 14) -> pd.Series:
+    prev_c = df["Close"].shift(1)
+    tr = pd.concat([
+        df["High"] - df["Low"],
+        (df["High"] - prev_c).abs(),
+        (df["Low"] - prev_c).abs(),
+    ], axis=1).max(axis=1)
+    return tr.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
+
+
+def hesapla_adx_wilder(df: pd.DataFrame, period: int = 14):
+    up_move = df["High"].diff()
+    down_move = -df["Low"].diff()
+    plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
+    minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
+
+    atr = hesapla_atr_wilder(df, period).replace(0.0, np.nan)
+    plus_di = 100.0 * pd.Series(plus_dm, index=df.index).ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean() / atr
+    minus_di = 100.0 * pd.Series(minus_dm, index=df.index).ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean() / atr
+
+    dx = (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0.0, np.nan) * 100.0
+    adx = dx.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
+    return adx, plus_di, minus_di
+
+
+def fiyat_15m_cek(semboller: list, df_1d_cache: dict) -> dict:
+    """Sadece taramadan cikan hisseler icin tek seferde 15 dk gecikmeli guncel fiyat ceker."""
+    if not semboller:
+        return {}
+    tickers = [f"{s}.IS" for s in sorted(set(semboller))]
+    sonuc = {}
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        try:
+            raw = yf.download(
+                tickers=tickers,
+                period="5d",
+                interval="15m",
+                group_by="ticker",
+                auto_adjust=False,
+                threads=True,
+                progress=False,
+            )
+        except Exception:
+            raw = pd.DataFrame()
+
+    if raw is None or raw.empty:
+        return sonuc
+
+    for sym in sorted(set(semboller)):
+        tkr = f"{sym}.IS"
+        try:
+            if isinstance(raw.columns, pd.MultiIndex):
+                if tkr not in raw.columns.get_level_values(0):
+                    continue
+                sub = raw[tkr]
+            else:
+                sub = raw
+            if sub is None or sub.empty or "Close" not in sub.columns:
+                continue
+            closes = sub["Close"].dropna()
+            if closes.empty:
+                continue
+            idx = closes.index
+            if idx.tz is None:
+                idx = idx.tz_localize("UTC")
+            idx_ist = idx.tz_convert("Europe/Istanbul")
+            son_fiyat = float(closes.iloc[-1])
+            son_saat = idx_ist[-1].strftime("%H:%M")
+            son_tarih = idx_ist[-1].date()
+
+            gunluk_pct = None
+            df_d = df_1d_cache.get(sym)
+            if df_d is not None and not df_d.empty:
+                onceki = df_d[df_d.index.date < son_tarih]
+                if not onceki.empty:
+                    prev_c = float(onceki["Close"].iloc[-1])
+                    if prev_c > 0:
+                        gunluk_pct = round((son_fiyat / prev_c - 1.0) * 100.0, 2)
+
+            sonuc[sym] = {
+                "fiyat": round(son_fiyat, 2),
+                "saat": son_saat,
+                "gunluk_pct": gunluk_pct,
+            }
+        except Exception:
+            continue
+    return sonuc
+
+
 def hesapla_rsi_wilder(close: pd.Series, periyot: int) -> pd.Series:
     delta = close.diff()
     gain = delta.clip(lower=0.0)
@@ -397,6 +495,10 @@ def tum_indikatorleri_ekle(df: pd.DataFrame) -> pd.DataFrame:
     out["RSI14"] = hesapla_rsi_wilder(out["Close"], RSI_PERIYOT)
     out["RSI_EMA"] = hesapla_ema(out["RSI14"], RSI_SINYAL_PERIYOT)
     out["T3"] = hesapla_tillson_t3(out, length=5, vfactor=0.7)
+    macd_l, macd_s, macd_h = hesapla_macd(out["Close"])
+    out["MACD"] = macd_l
+    out["MACD_SIG"] = macd_s
+    out["MACD_HIST"] = macd_h
     out["VolSMA"] = out["Volume"].rolling(HACIM_ORT_PERIYOT).mean()
 
     sma20 = out["Close"].rolling(20).mean()
@@ -948,6 +1050,7 @@ def main():
     td_sonuclar = []
     rsi_haritasi = {}
     skor_verisi_haritasi = {}
+    df_1d_cache = {}
     td_ok_1d = 0
     td_ok_4s = 0
     tamamlanan_gun = 0
@@ -970,6 +1073,7 @@ def main():
             if c_1ay > 0 and ((c_son / c_1ay - 1.0) * 100.0) > MAKS_AYLIK_GETIRI_YUZDE:
                 elenen_aylik_30 += 1
                 continue
+            df_1d_cache[sym] = df_1d
 
         # --- PANEL 1 & 4: DİP TARAMA, EMA SIKIŞMA VE EK 4 STRATEJİ (4S) ---
         if df_4h is not None and len(df_4h) >= min_bar_4h:
@@ -1008,6 +1112,10 @@ def main():
                         "t3": float(cur_row["T3"]),
                         "prev_t3": float(prev_row["T3"]),
                         "prev2_t3": float(prev2_row["T3"]),
+                        "macd": float(cur_row["MACD"]),
+                        "macd_sig": float(cur_row["MACD_SIG"]),
+                        "macd_hist": float(cur_row["MACD_HIST"]),
+                        "prev_macd_hist": float(prev_row["MACD_HIST"]),
                         "rsi": rsi_val,
                         "rsi_ema": rsi_ema,
                         "hacim_orani": hacim_orani,
@@ -1142,18 +1250,35 @@ def main():
     ana_df = pd.DataFrame(ana_sonuclar).sort_values(by=["_oncelik", "KIRILIM UZAK %", "EMA SIKISMA %"]).reset_index(drop=True) if ana_sonuclar else pd.DataFrame()
     ek_df = pd.DataFrame(ek_sonuclar).sort_values(by=["_ana_var", "_adet", "HACIM ORANI"], ascending=[False, False, False]).reset_index(drop=True) if ek_sonuclar else pd.DataFrame()
 
-    # --- ORTAK ÇIKANLAR VE AKILLI TOP 5 SKORLAMA (TILLSON T3 + EMA34 + RSI UYUMSUZLUK) ---
+    # --- ORTAK ÇIKANLAR, 15DK GECİKMELİ FİYAT VE PRO MTF TOP 5 SKORLAMA ---
     tum_birlesik = _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time)
+    aday_semboller = [x["SEMBOL"] for x in tum_birlesik]
+    print(f"4) {len(aday_semboller)} aday hisse icin 15dk gecikmeli fiyat ve MTF (Haftalik/Gunluk/4S) analiz yapiliyor...")
+    fiyat_15m_map = fiyat_15m_cek(aday_semboller, df_1d_cache)
+
+    # Ortak listedeki fiyatlara en taze 15dk gecikmeli fiyat bilgisini ekle
+    for x in tum_birlesik:
+        f15 = fiyat_15m_map.get(x["SEMBOL"])
+        if f15:
+            x["FIYAT_15M"] = f15["fiyat"]
+            x["SAAT_15M"] = f15["saat"]
+            x["GUNLUK_PCT"] = f15["gunluk_pct"]
+        else:
+            x["FIYAT_15M"] = x["FIYAT"]
+            x["SAAT_15M"] = ""
+            x["GUNLUK_PCT"] = None
+
     ortak_list = sorted(
         [x for x in tum_birlesik if len(x["GRUPLAR"]) >= 2],
         key=lambda x: (-len(x["GRUPLAR"]), -len(x["STRATEJILER"]), x["SEMBOL"]),
     )
-    top5_list = akilli_top5_sec(tum_birlesik, skor_verisi_haritasi, top_n=5)
+    top5_list = akilli_top5_sec(tum_birlesik, skor_verisi_haritasi, df_1d_cache, fiyat_15m_map, top_n=5)
 
     # --- HTML OLUŞTUR ---
     html_icerik = build_full_html(
         ana_df=ana_df, ek_df=ek_df, dk_results=dk_results, dk_multi=dk_multi,
         td_sonuclar=td_sonuclar, ortak_list=ortak_list, top5_list=top5_list,
+        fiyat_15m_map=fiyat_15m_map,
         td_ok_1d=td_ok_1d, td_ok_4s=td_ok_4s,
         tamamlanan_gun=tamamlanan_gun, toplam_hisse=len(bist_hisseler),
         elenen_aylik_30=elenen_aylik_30,
@@ -1186,159 +1311,272 @@ def main():
     )
 
 
-def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, top_n: int = 5) -> list:
+def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fiyat_15m_map: dict, top_n: int = 5) -> list:
     """
-    FATHERPRO 100 Puanlik Karar Motoru:
-    - Coklu Tarama Onayi (20)
-    - Tillson T3 (5, 0.7) (18)
-    - EMA 34 Konumu & Kirilimi (17)
-    - RSI Momentum + Pozitif Uyumsuzluk (15)
-    - Hacim & Likidite (15)
-    - Mum Kapanis Gucu (8)
-    - Endeks Gucu XU100 RS (7)
+    FATHERPRO PRO — EVRENSEL ÇOKLU ZAMAN DİLİMLİ (MTF) 100 PUANLIK KARAR MOTORU:
+    1. Haftalık Tillson T3 (5, 0.7) Ana Trend     : 16 Puan
+    2. Günlük EMA 34 + Tillson T3 + EMA 200       : 16 Puan
+    3. 4 Saatlik Tillson T3 (5, 0.7) + EMA 34     : 14 Puan
+    4. MACD (12, 26, 9) Çifte Momentum (4S + 1G)  : 12 Puan
+    5. RSI (14) Altın Bölge + Pozitif Uyumsuzluk  : 12 Puan
+    6. ATR (14) Volatilite & Uzama / Risk Kalitesi: 10 Puan
+    7. Hacim Gücü + Günlük ADX (14) Trend Gücü    : 10 Puan
+    8. Çoklu Tarama Onayı + XU100 Göreli Güç (RS) : 10 Puan
     """
     puanlilar = []
     for it in tum_birlesik:
         sym = it["SEMBOL"]
         m = skor_verisi.get(sym)
-        if not m:
+        df_d = df_1d_cache.get(sym)
+        if not m or df_d is None or len(df_d) < 40:
             continue
 
-        c = m["close"]
-        pc = m["prev_close"]
-        op = m["open"]
-        e34 = m["ema34"]
-        pe34 = m["prev_ema34"]
-        e34_eski = m["ema34_eski"]
-        t3 = m["t3"]
-        pt3 = m["prev_t3"]
-        p2t3 = m["prev2_t3"]
-        rsi = m["rsi"]
-        rsi_ema = m["rsi_ema"]
+        # 4H metrikler
+        c4 = m["close"]
+        pc4 = m["prev_close"]
+        op4 = m["open"]
+        e34_4 = m["ema34"]
+        pe34_4 = m["prev_ema34"]
+        t3_4 = m["t3"]
+        pt3_4 = m["prev_t3"]
+        p2t3_4 = m["prev2_t3"]
+        macd_4 = m["macd"]
+        sig_4 = m["macd_sig"]
+        hist_4 = m["macd_hist"]
+        phist_4 = m["prev_macd_hist"]
+        rsi_4 = m["rsi"]
+        rsi_ema_4 = m["rsi_ema"]
         hx = m["hacim_orani"]
         htl = m["hacim_tl_m"]
         rs = m["rs_fark"]
         kg = m["kapanis_gucu"]
-        div_var = m["div_var"]
-        div_metin = m["div_metin"]
+        div4_var = m["div_var"]
+        div4_txt = m["div_metin"]
 
-        if not all(np.isfinite(v) for v in [c, pc, op, e34, pe34, t3, pt3, p2t3, rsi]) or c <= 0:
+        if not all(np.isfinite(v) for v in [c4, pc4, op4, e34_4, pe34_4, t3_4, pt3_4, p2t3_4, rsi_4]) or c4 <= 0:
             continue
+
+        # 15 dk gecikmeli güncel fiyat
+        f15 = fiyat_15m_map.get(sym)
+        fiyat_canli = f15["fiyat"] if f15 else round(c4, 2)
+        saat_15m = f15["saat"] if f15 else ""
+        gunluk_pct = f15["gunluk_pct"] if f15 else None
+
+        # --- GÜNLÜK (1G) ANALİZ ---
+        d = df_d.copy()
+        d["EMA34"] = hesapla_ema(d["Close"], 34)
+        d["EMA200"] = hesapla_ema(d["Close"], 200)
+        d["T3"] = hesapla_tillson_t3(d, 5, 0.7)
+        d["RSI14"] = hesapla_rsi_wilder(d["Close"], 14)
+        d_macd, d_sig, d_hist = hesapla_macd(d["Close"])
+        d_atr = hesapla_atr_wilder(d, 14)
+        d_adx, d_pdi, d_mdi = hesapla_adx_wilder(d, 14)
+
+        cd = float(d["Close"].iloc[-1])
+        e34_d = float(d["EMA34"].iloc[-1])
+        e34_d_eski = float(d["EMA34"].iloc[-5]) if len(d) >= 6 else e34_d
+        e200_d = float(d["EMA200"].iloc[-1]) if len(d) >= 120 else np.nan
+        t3_d = float(d["T3"].iloc[-1])
+        pt3_d = float(d["T3"].iloc[-2])
+        atr_d = float(d_atr.iloc[-1])
+        adx_d = float(d_adx.iloc[-1])
+        pdi_d = float(d_pdi.iloc[-1])
+        mdi_d = float(d_mdi.iloc[-1])
+        macd_d_now, sig_d_now = float(d_macd.iloc[-1]), float(d_sig.iloc[-1])
+        hist_d_now, hist_d_prev = float(d_hist.iloc[-1]), float(d_hist.iloc[-2])
+        div1d_var, div1d_txt = _rsi_pozitif_uyumsuzluk_bul(d)
+
+        # --- HAFTALIK (1H) ANALİZ ---
+        df_w = d[["Open", "High", "Low", "Close"]].resample("W-FRI").agg({
+            "Open": "first", "High": "max", "Low": "min", "Close": "last",
+        }).dropna()
+        w_t3_yesil = False
+        w_t3_ustunde = False
+        w_t3_val = np.nan
+        w_durum = "VERİ AZ"
+        if len(df_w) >= 15:
+            w_t3_ser = hesapla_tillson_t3(df_w, 5, 0.7)
+            w_c = float(df_w["Close"].iloc[-1])
+            w_t3_val = float(w_t3_ser.iloc[-1])
+            w_pt3 = float(w_t3_ser.iloc[-2])
+            if np.isfinite(w_t3_val) and np.isfinite(w_pt3):
+                w_t3_yesil = w_t3_val > w_pt3
+                w_t3_ustunde = w_c > w_t3_val
+                if w_t3_yesil and w_t3_ustunde:
+                    w_durum = "T3 AL ✓"
+                elif w_t3_yesil or w_t3_ustunde:
+                    w_durum = "DÖNÜŞTE"
+                else:
+                    w_durum = "T3 SAT ✗"
 
         puan = 0
         artilar = []
         uyarilar = []
 
-        # 1) Coklu Tarama Onayi (max 20)
-        g_n = len(it["GRUPLAR"])
-        if g_n >= 3:
-            puan += 20
-            artilar.append(f"{g_n} grupta ortak onay")
-        elif g_n == 2:
-            puan += 15
-            artilar.append("2 grupta ortak onay")
-        else:
-            puan += 7
-
-        # 2) Tillson T3 (5, 0.7) (max 18)
-        t3_yesil = t3 > pt3
-        t3_yeni_yesil = t3_yesil and (pt3 <= p2t3)
-        t3_ustunde = c > t3
-        if t3_ustunde and t3_yeni_yesil:
-            puan += 18
-            t3_durum = "YENİ YEŞİL ✓"
-            artilar.append(f"Tillson T3 (5, 0.7) yeni yeşile döndü ({t3:.2f})")
-        elif t3_ustunde and t3_yesil:
-            puan += 15
-            t3_durum = "YEŞİL ÜSTÜ ✓"
-            artilar.append(f"Tillson T3 yeşil ve fiyat üstünde ({t3:.2f})")
-        elif t3_yesil or t3_ustunde:
-            puan += 8
-            t3_durum = "DÖNÜŞTE"
-        else:
-            t3_durum = "KIRMIZI ✗"
-            uyarilar.append(f"Tillson T3 ({t3:.2f}) henüz kırmızı/üstte")
-
-        # 3) EMA 34 Konumu (max 17)
-        ema34_uzak = (c - e34) / e34 * 100.0 if e34 > 0 else 0.0
-        ema34_cross = (c > e34) and (pc <= pe34)
-        ema34_yukseliyor = e34 > e34_eski
-        if ema34_cross:
-            puan += 17
-            ema34_durum = "TAZE KIRILIM ✓"
-            artilar.append(f"EMA34 ({e34:.2f}) aşağıdan yukarı yeni kırıldı")
-        elif c > e34 and ema34_uzak <= 5.0 and ema34_yukseliyor:
-            puan += 14
-            ema34_durum = f"ÜSTÜNDE (+%{ema34_uzak:.1f}) ✓"
-            artilar.append(f"EMA34 ({e34:.2f}) üstünde ve yükselen eğimde")
-        elif c > e34:
+        # 1) HAFTALIK TILLSON T3 (5, 0.7) — max 16
+        if w_t3_yesil and w_t3_ustunde:
+            puan += 16
+            artilar.append(f"Haftalık Tillson T3 AL'da ({w_t3_val:.2f})")
+        elif w_t3_yesil or w_t3_ustunde:
             puan += 10
-            ema34_durum = f"ÜSTÜNDE (+%{ema34_uzak:.1f})"
-            if ema34_uzak > 7.0:
-                uyarilar.append(f"EMA34'ten +%{ema34_uzak:.1f} uzaklaşmış")
+            artilar.append("Haftalık Tillson T3 dönüş aşamasında")
         else:
-            puan += 3
-            ema34_durum = f"ALTINDA ({ema34_uzak:.1f}%) ✗"
-            uyarilar.append(f"EMA34 ({e34:.2f}) hâlâ direnç konumunda")
+            puan += 2
+            if w_durum == "T3 SAT ✗":
+                uyarilar.append(f"Haftalık Tillson T3 ({w_t3_val:.2f}) henüz SAT konumunda")
 
-        # 4) RSI Momentum + Pozitif Uyumsuzluk (max 15)
-        rsi_p = 0
-        if 48.0 <= rsi <= 64.0 and (not np.isfinite(rsi_ema) or rsi >= rsi_ema):
-            rsi_p = 10
-            artilar.append(f"RSI {rsi:.1f} ideal momentum bölgesinde")
-        elif (42.0 <= rsi < 48.0) or (64.0 < rsi <= 70.0):
-            rsi_p = 7
-        elif rsi > 70.0:
-            rsi_p = 2
-            uyarilar.append(f"RSI {rsi:.1f} aşırı alım sınırında")
+        # 2) GÜNLÜK EMA 34 + TILLSON T3 + EMA 200 — max 16
+        d_e34_uzak = (cd - e34_d) / e34_d * 100.0 if e34_d > 0 else 0.0
+        d_t3_ok = (cd > t3_d) and (t3_d > pt3_d)
+        d_e200_ok = np.isfinite(e200_d) and (cd > e200_d)
+        d_e200_tag = "EMA200✓" if d_e200_ok else ("EMA200✗" if np.isfinite(e200_d) else "")
+
+        if cd > e34_d and d_t3_ok and e34_d >= e34_d_eski:
+            puan += 16
+            d_e34_durum = f"ÜSTÜ (+%{d_e34_uzak:.1f}) ✓"
+            artilar.append(f"Günlük EMA34 ({e34_d:.2f}) ve Günlük T3 üstünde")
+        elif cd > e34_d:
+            puan += 12
+            d_e34_durum = f"ÜSTÜ (+%{d_e34_uzak:.1f}) ✓"
+            artilar.append(f"Günlük EMA34 ({e34_d:.2f}) üzerinde")
+        elif d_e34_uzak >= -3.0:
+            puan += 6
+            d_e34_durum = f"EŞİKTE ({d_e34_uzak:.1f}%)"
+            uyarilar.append(f"Günlük EMA34 ({e34_d:.2f}) hemen üstte direnç")
         else:
-            rsi_p = 4
+            puan += 1
+            d_e34_durum = f"ALTI ({d_e34_uzak:.1f}%) ✗"
+            uyarilar.append(f"Günlük EMA34 ({e34_d:.2f}) altında seyrediyor")
+
+        # 3) 4 SAATLİK TILLSON T3 (5, 0.7) + EMA 34 — max 14
+        t3_4_yesil = t3_4 > pt3_4
+        t3_4_yeni = t3_4_yesil and (pt3_4 <= p2t3_4)
+        t3_4_ok = (c4 > t3_4) and t3_4_yesil
+        e34_4_ok = c4 > e34_4
+        e34_4_cross = (c4 > e34_4) and (pc4 <= pe34_4)
+
+        if t3_4_ok and e34_4_ok:
+            puan += 14
+            t3_4_durum = "YENİ AL ✓" if t3_4_yeni else "AL ✓"
+            e34_4_durum = "KIRILIM ✓" if e34_4_cross else "ÜSTÜ ✓"
+            if t3_4_yeni or e34_4_cross:
+                artilar.append("4S Tillson T3 & EMA34 taze alım bölgesinde")
+        elif t3_4_ok or e34_4_ok:
+            puan += 8
+            t3_4_durum = "AL ✓" if t3_4_ok else "SAT ✗"
+            e34_4_durum = "ÜSTÜ ✓" if e34_4_ok else "ALTI ✗"
+        else:
+            puan += 1
+            t3_4_durum = "SAT ✗"
+            e34_4_durum = "ALTI ✗"
+            uyarilar.append("4S Tillson T3 ve EMA34 henüz teyit vermemiş")
+
+        # 4) MACD (12, 26, 9) ÇİFTE MOMENTUM (4S + 1G) — max 12
+        macd_4_ok = (macd_4 > sig_4) and (hist_4 >= phist_4)
+        macd_d_ok = (macd_d_now > sig_d_now) or (hist_d_now > hist_d_prev and hist_d_now > -0.5)
+        if macd_4_ok and (macd_d_now > sig_d_now):
+            puan += 12
+            macd_durum = "4S+1G AL ✓"
+            artilar.append("Hem 4S hem Günlük MACD pozitif momentumda")
+        elif macd_4_ok or macd_d_ok:
+            puan += 7
+            macd_durum = "4S AL ✓" if macd_4_ok else "1G POZİTİF"
+        else:
+            puan += 1
+            macd_durum = "ZAYIF ✗"
+            uyarilar.append("MACD momentumu henüz zayıf")
+
+        # 5) RSI ALTIN BÖLGE + POZİTİF UYUMSUZLUK (4S / 1G) — max 12
+        rsi_p = 0
+        if 48.0 <= rsi_4 <= 65.0 and (not np.isfinite(rsi_ema_4) or rsi_4 >= rsi_ema_4):
+            rsi_p = 8
+        elif (42.0 <= rsi_4 < 48.0) or (65.0 < rsi_4 <= 71.0):
+            rsi_p = 5
+        elif rsi_4 > 71.0:
+            rsi_p = 1
+            uyarilar.append(f"RSI ({rsi_4:.1f}) aşırı alım bölgesinde")
+        else:
+            rsi_p = 3
+
+        div_var = div4_var or div1d_var
+        if div4_var and div1d_var:
+            div_metin = f"4S:{div4_txt} · 1G:{div1d_txt}"
+        elif div4_var:
+            div_metin = f"4S {div4_txt}"
+        elif div1d_var:
+            div_metin = f"1G {div1d_txt}"
+        else:
+            div_metin = ""
 
         if div_var:
-            rsi_p = min(15, rsi_p + 5)
+            rsi_p = min(12, rsi_p + 4)
             artilar.append(f"🧲 RSI Pozitif Uyumsuzluk VAR ({div_metin})")
         puan += rsi_p
 
-        # 5) Hacim & Likidite (max 15)
-        if hx >= 2.0:
-            puan += 15
-            artilar.append(f"Hacim {hx:.1f}x ile çok güçlü")
-        elif hx >= 1.4:
-            puan += 12
-            artilar.append(f"Hacim {hx:.1f}x destekli")
-        elif hx >= 1.0:
-            puan += 8
+        # 6) ATR (14) VOLATİLİTE & UZAMA / RİSK KALİTESİ — max 10
+        atr_pct = (atr_d / cd * 100.0) if (np.isfinite(atr_d) and cd > 0) else 0.0
+        ema34_atr_uzak = abs(cd - e34_d) / atr_d if (np.isfinite(atr_d) and atr_d > 0) else 0.0
+        if 1.8 <= atr_pct <= 6.0 and ema34_atr_uzak <= 2.5:
+            puan += 10
+        elif atr_pct > 8.0 or ema34_atr_uzak > 3.5:
+            puan += 2
+            if atr_pct > 8.0:
+                uyarilar.append(f"Yüksek volatilite (ATR %{atr_pct:.1f})")
+            else:
+                uyarilar.append(f"Fiyat Günlük EMA34'ten {ema34_atr_uzak:.1f} ATR uzaklaşmış")
         else:
-            puan += 3
-            uyarilar.append(f"Hacim ortalamanın altında ({hx:.1f}x)")
-
-        if htl < 5.0:
-            puan = max(0, puan - 4)
-            uyarilar.append(f"Düşük TL hacim ({htl:.1f}M ₺)")
-
-        # 6) Mum Kapanış Gücü (max 8)
-        if c > op and kg >= 0.70:
-            puan += 8
-            artilar.append("Mum zirveye yakın güçlü kapandı")
-        elif c > op and kg >= 0.50:
             puan += 6
-        else:
-            puan += 2
-            if c <= op:
-                uyarilar.append("Son 4H mum kırmızı")
 
-        # 7) Endekse Göre Güç XU100 RS (max 7)
-        if rs >= 5.0:
-            puan += 7
-            artilar.append(f"XU100'den +{rs:.1f}% daha güçlü")
-        elif rs >= 0.0:
-            puan += 5
+        # ATR Tabanlı Akıllı Stop ve 2.5 ATR Hedef + R:R
+        if np.isfinite(atr_d) and atr_d > 0:
+            stop_atr = fiyat_canli - 1.5 * atr_d
+            destekler = [x for x in [t3_4, e34_4, e34_d, m["son5_low"]] if np.isfinite(x) and stop_atr * 0.96 <= x < fiyat_canli * 0.99]
+            stop_fiyat = max(destekler) if destekler else stop_atr
+            stop_fiyat = min(stop_fiyat, fiyat_canli * 0.985)
+            hedef_fiyat = fiyat_canli + 2.5 * atr_d
         else:
-            puan += 2
+            stop_fiyat = m["son5_low"]
+            hedef_fiyat = fiyat_canli * 1.08
+
+        stop_yuzde = (stop_fiyat - fiyat_canli) / fiyat_canli * 100.0 if fiyat_canli > 0 else 0.0
+        hedef_yuzde = (hedef_fiyat - fiyat_canli) / fiyat_canli * 100.0 if fiyat_canli > 0 else 0.0
+        risk_tl = max(fiyat_canli - stop_fiyat, 0.01)
+        rr_orani = round((hedef_fiyat - fiyat_canli) / risk_tl, 1)
+
+        # 7) HACİM GÜCÜ + GÜNLÜK ADX (14) TREND GÜCÜ — max 10
+        h_p = 6 if hx >= 1.5 else (4 if hx >= 1.0 else 1)
+        if hx >= 1.6:
+            artilar.append(f"4S Hacim {hx:.1f}x ile güçlü")
+        if htl < 5.0:
+            h_p = max(0, h_p - 3)
+            uyarilar.append(f"Sığ TL hacim ({htl:.1f}M ₺)")
+
+        adx_ok = np.isfinite(adx_d) and np.isfinite(pdi_d) and np.isfinite(mdi_d)
+        if adx_ok and adx_d >= 20.0 and pdi_d > mdi_d:
+            adx_p = 4
+            adx_durum = f"{adx_d:.0f} (Trend ✓)"
+        elif adx_ok and adx_d >= 15.0 and pdi_d > mdi_d:
+            adx_p = 3
+            adx_durum = f"{adx_d:.0f} (Başlıyor)"
+        else:
+            adx_p = 1
+            adx_durum = f"{adx_d:.0f} (Zayıf)" if np.isfinite(adx_d) else "—"
+        puan += (h_p + adx_p)
+
+        # 8) ÇOKLU TARAMA ONAYI + XU100 RS + MUM GÜCÜ — max 10
+        g_n = len(it["GRUPLAR"])
+        puan += (6 if g_n >= 3 else (4 if g_n == 2 else 2))
+        if g_n >= 2:
+            artilar.append(f"{g_n} farklı tarama grubunda ortak onay")
+        puan += (4 if rs >= 3.0 else (2 if rs >= 0.0 else 0))
+        if rs >= 4.0:
+            artilar.append(f"XU100'den +{rs:.1f}% daha güçlü")
+        if c4 <= op4 or kg < 0.35:
+            uyarilar.append("Son 4S mum kapanışı zayıf/fitilli")
 
         puan = int(max(0, min(100, puan)))
         if puan >= 80:
-            derece = "🔥 A+ EN MANTIKLI"
+            derece = "🔥 A+ KURUMSAL ONAY"
         elif puan >= 70:
             derece = "✅ A GÜÇLÜ ADAY"
         elif puan >= 60:
@@ -1346,27 +1584,36 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, top_n: int = 5) -> li
         else:
             derece = "⚪ C ZAYIF"
 
-        # Teknik stop referansı (fiyatın altındaki en yakın güçlü destek: T3, EMA34 veya son 5 bar dibi)
-        destek_adaylari = [d for d in [t3, e34, m["son5_low"]] if np.isfinite(d) and 0 < d < c * 0.995]
-        stop_fiyat = max(destek_adaylari) if destek_adaylari else m["son5_low"]
-        stop_yuzde = ((stop_fiyat - c) / c * 100.0) if (stop_fiyat and c > 0) else 0.0
-
         puanlilar.append({
             **it,
+            "FIYAT": fiyat_canli,
+            "SAAT_15M": saat_15m,
+            "GUNLUK_PCT": gunluk_pct,
             "SKOR": puan,
             "DERECE": derece,
-            "T3": round(t3, 2),
-            "T3_DURUM": t3_durum,
-            "EMA34": round(e34, 2),
-            "EMA34_DURUM": ema34_durum,
+            "W_DURUM": w_durum,
+            "D_E34_DURUM": d_e34_durum,
+            "D_E34_VAL": round(e34_d, 2),
+            "D_T3_OK": d_t3_ok,
+            "D_E200_TAG": d_e200_tag,
+            "T3": round(t3_4, 2),
+            "T3_DURUM": t3_4_durum,
+            "EMA34": round(e34_4, 2),
+            "EMA34_DURUM": e34_4_durum,
+            "MACD_DURUM": macd_durum,
+            "ATR_PCT": round(atr_pct, 2),
+            "ADX_DURUM": adx_durum,
             "DIV_VAR": div_var,
             "DIV_METIN": div_metin,
             "HACIM_X": hx,
             "HACIM_M": htl,
             "RS_FARK": rs,
-            "STOP_FIYAT": round(stop_fiyat, 2) if np.isfinite(stop_fiyat) else 0.0,
+            "STOP_FIYAT": round(stop_fiyat, 2),
             "STOP_YUZDE": round(stop_yuzde, 2),
-            "ARTILAR": artilar[:4],
+            "HEDEF_FIYAT": round(hedef_fiyat, 2),
+            "HEDEF_YUZDE": round(hedef_yuzde, 2),
+            "RR": rr_orani,
+            "ARTILAR": artilar[:5],
             "UYARILAR": uyarilar[:2],
         })
 
@@ -1376,10 +1623,20 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, top_n: int = 5) -> li
 
 def build_full_html(
     ana_df, ek_df, dk_results, dk_multi, td_sonuclar, ortak_list, top5_list,
+    fiyat_15m_map,
     td_ok_1d, td_ok_4s, tamamlanan_gun, toplam_hisse, elenen_aylik_30,
     tr_time, gecen_sure, xu100_20b, xu100_fiyat, xu100_gunluk,
     seans_acik, yedek_mi,
 ):
+    def fiyat_15m_html(sym: str, yedek: float) -> str:
+        f15 = fiyat_15m_map.get(sym)
+        if not f15:
+            return f"{yedek:.2f} ₺"
+        gp = f15.get("gunluk_pct")
+        gp_h = f' <span class="{"dist-pos" if gp>=0 else "dist-neg"}" style="font-size:11px;">({gp:+.2f}%)</span>' if gp is not None else ""
+        s_h = f'<div class="sub">15dk · {f15["saat"]}</div>' if f15.get("saat") else ""
+        return f"{f15['fiyat']:.2f} ₺{gp_h}{s_h}"
+
     # 0) ORTAK ÇIKANLAR PANELİ (2+ TARAMA GRUBUNDA OLANLAR)
     ortak_n = len(ortak_list)
     ortak_3plus = sum(1 for x in ortak_list if len(x["GRUPLAR"]) >= 3)
@@ -1396,12 +1653,15 @@ def build_full_html(
             g_pills = " ".join(grup_rozet_map.get(g, f'<span class="badge b-dip">{g}</span>') for g in it["GRUPLAR"])
             st_txt = " · ".join(it["STRATEJILER"])
             rsi_txt = f"{it['RSI']:.1f}" if isinstance(it["RSI"], (int, float)) else "—"
+            gp = it.get("GUNLUK_PCT")
+            gp_html = f'<span class="{"dist-pos" if gp>=0 else "dist-neg"}" style="font-size:11px;"> ({gp:+.2f}%)</span>' if gp is not None else ""
+            s15_html = f'<div class="sub">15dk · {it["SAAT_15M"]}</div>' if it.get("SAAT_15M") else ""
             ortak_rows += f"""
             <tr class="{'row-gold' if g_say >= 3 else ''}">
               <td class="sub">{idx_o}</td>
               <td>{make_tv_link(it['SEMBOL'])}<div class="sub">{it['MUM']}</div></td>
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{g_pills}</div></td>
-              <td class="num price">{it['FIYAT']:.2f} ₺</td>
+              <td class="num price">{it.get('FIYAT_15M', it['FIYAT']):.2f} ₺{gp_html}{s15_html}</td>
               <td class="num">{rsi_txt}</td>
               <td style="color:#cbd5e1;font-size:12px;">{st_txt}</td>
             </tr>"""
@@ -1409,7 +1669,7 @@ def build_full_html(
         <div class="twrap"><table class="tbl">
           <thead><tr>
             <th>#</th><th>SEMBOL</th><th>ORTAK GRUPLAR</th>
-            <th class="num">FİYAT</th><th class="num">RSI 14</th><th>STRATEJİLER</th>
+            <th class="num">15DK FİYAT</th><th class="num">RSI 14</th><th>STRATEJİLER</th>
           </tr></thead><tbody>{ortak_rows}</tbody></table></div>"""
     else:
         ortak_tablo = '<div class="empty">⭐ Şu an birden fazla tarama grubunda ortak çıkan hisse bulunamadı.</div>'
@@ -1455,7 +1715,7 @@ def build_full_html(
             <tr class="{rcls}" data-dip="{1 if r['DIP DURUM']!='-' else 0}" data-ema="{1 if r['EMA DURUM']!='-' else 0}" data-combo="{1 if tip=='CIFTE_ONAY' else 0}" data-new="{1 if yeni else 0}">
               <td>{make_tv_link(s, '240')}<div class="sub">{r['MUM ZAMANI']}</div></td>
               <td>{sbadge}<div style="margin-top:4px;">{yas_html}</div></td>
-              <td class="num price">{r['FIYAT']:.2f} ₺</td>
+              <td class="num price">{fiyat_15m_html(s, r['FIYAT'])}</td>
               <td class="num"><div style="color:{'#38bdf8' if r['DIP DURUM']!='-' else '#64748b'};font-weight:600;">{r['UST FIBO']:.2f}</div><div class="sub">Fark:%{r['FIBO FARK %']:.2f} · E34:{r['EMA34']:.2f}</div></td>
               <td class="num"><div style="color:{'#c4b5fd' if r['EMA DURUM']!='-' else '#64748b'};font-weight:600;">{r['EMA UST']:.2f} (%{r['EMA SIKISMA %']:.2f})</div><div class="sub">{r['EMA ALT']:.2f}–{r['EMA UST']:.2f} · {r['EMA DIZILIM']}</div></td>
               <td class="num" style="color:{u_clr};font-weight:700;">+%{uzak:.2f}</td>
@@ -1472,7 +1732,7 @@ def build_full_html(
         </div>
         <div class="twrap"><table class="tbl" id="atbl">
           <thead><tr>
-            <th>SEMBOL</th><th>STRATEJİ / YAŞ</th><th class="num">FİYAT</th>
+            <th>SEMBOL</th><th>STRATEJİ / YAŞ</th><th class="num">15DK FİYAT</th>
             <th class="num">ÜST FİBO / EMA34</th><th class="num">EMA BANDI</th>
             <th class="num">KIRILIM %</th><th class="num">RSI 14</th><th class="num">4H HACİM</th>
           </tr></thead><tbody>{ana_rows}</tbody></table></div>"""
@@ -1497,7 +1757,7 @@ def build_full_html(
         else:
             rhtml = "".join([
                 f'<tr><td>{make_tv_link(it["Hisse"], tv_tf)}{" 🔥" if len(dk_multi[it["Hisse"]])>=2 else ""}</td>'
-                f'<td class="num">{it["Fiyat"]:.2f} ₺</td>'
+                f'<td class="num">{fiyat_15m_html(it["Hisse"], it["Fiyat"])}</td>'
                 f'<td class="num {"dist-pos" if it["Uzaklık"]>=0 else "dist-neg"}">{it["Uzaklık"]:+.2f}%</td></tr>'
                 for it in items_sorted
             ])
@@ -1507,7 +1767,7 @@ def build_full_html(
             <span>{title}</span>
             <span class="dk-badge" style="background:{color}22;color:{color};">{len(items_sorted)} Hisse</span>
           </div>
-          <table class="tbl"><thead><tr><th>HİSSE</th><th class="num">FİYAT</th><th class="num">UZAKLIK</th></tr></thead><tbody>{rhtml}</tbody></table>
+          <table class="tbl"><thead><tr><th>HİSSE</th><th class="num">15DK FİYAT</th><th class="num">UZAKLIK</th></tr></thead><tbody>{rhtml}</tbody></table>
         </div>"""
 
     # 3) TD SEQUENTIAL PANELİ
@@ -1528,7 +1788,7 @@ def build_full_html(
               <td>{make_tv_link(row['Hisse'], tf_code)}</td>
               <td><span class="badge {p_cls}">{row['Periyot']}</span></td>
               <td><span class="badge {s_cls}">{row['Sinyal']}</span></td>
-              <td class="num price">{row['Son Fiyat']:.2f} ₺</td>
+              <td class="num price">{fiyat_15m_html(row['Hisse'], row['Son Fiyat'])}</td>
               <td class="num sub">{k_stop}</td>
               <td class="num sub">{s_stop}</td>
               <td class="sub">{tr_time}</td>
@@ -1569,7 +1829,7 @@ def build_full_html(
                 data-multi="{1 if r['_adet']>=2 else 0}">
               <td>{make_tv_link(r['SEMBOL'], '240')} {ana_tag}<div class="sub">{r['MUM ZAMANI']}</div></td>
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{' '.join(roz)}</div></td>
-              <td class="num price">{r['FIYAT']:.2f} ₺</td>
+              <td class="num price">{fiyat_15m_html(r['SEMBOL'], r['FIYAT'])}</td>
               <td class="num" style="font-weight:600;">{r['KRITIK SEVIYE']}</td>
               <td class="num">{r['RSI14']:.1f}</td>
               <td class="num" style="color:{rs_clr};font-weight:700;">{rs_v:+.1f}%</td>
@@ -1587,7 +1847,7 @@ def build_full_html(
         </div>
         <div class="twrap"><table class="tbl" id="etbl">
           <thead><tr>
-            <th>SEMBOL</th><th>STRATEJİ</th><th class="num">FİYAT</th><th class="num">KRİTİK SEVİYE</th>
+            <th>SEMBOL</th><th>STRATEJİ</th><th class="num">15DK FİYAT</th><th class="num">KRİTİK SEVİYE</th>
             <th class="num">RSI 14</th><th class="num">XU100 (20B)</th><th class="num">4H HACİM</th><th>DETAY</th>
           </tr></thead><tbody>{ek_rows}</tbody></table></div>"""
     else:
@@ -1609,6 +1869,12 @@ def build_full_html(
                 else '<div class="t5-clean">✅ Belirgin teknik zayıflık tespit edilmedi</div>'
             )
             rsi_txt = f"{it['RSI']:.1f}" if isinstance(it["RSI"], (int, float)) else "—"
+            gp = it.get("GUNLUK_PCT")
+            gp_badge = (
+                f'<span class="{"dist-pos" if gp >= 0 else "dist-neg"}" style="font-size:12.5px;">{gp:+.2f}%</span>'
+                if gp is not None else ""
+            )
+            saat_not = f'<span class="sub">({it["SAAT_15M"]} · 15dk)</span>' if it.get("SAAT_15M") else ""
             top5_cards_html += f"""
             <div class="t5-card">
               <div class="t5-top">
@@ -1616,6 +1882,7 @@ def build_full_html(
                   <span class="t5-rank">#{sira}</span>
                   {make_tv_link(it['SEMBOL'], 'D', 't5-sym')}
                   <span class="t5-price">{it['FIYAT']:.2f} ₺</span>
+                  {gp_badge} {saat_not}
                   <span class="badge b-gold">{it['DERECE']}</span>
                   {div_pill}
                 </div>
@@ -1624,12 +1891,14 @@ def build_full_html(
                 </div>
               </div>
               <div class="t5-metrics">
-                <div><span>Tillson T3 (5, 0.7):</span> <b>{it['T3']:.2f}</b> · {it['T3_DURUM']}</div>
-                <div><span>EMA 34:</span> <b>{it['EMA34']:.2f}</b> · {it['EMA34_DURUM']}</div>
-                <div><span>RSI 14:</span> <b>{rsi_txt}</b></div>
-                <div><span>Hacim:</span> <b>{it['HACIM_X']:.1f}x</b> ({it['HACIM_M']:.1f}M ₺)</div>
-                <div><span>XU100 RS:</span> <b>{it['RS_FARK']:+.1f}%</b></div>
-                <div><span>Destek / Stop Ref:</span> <b>{it['STOP_FIYAT']:.2f} ₺</b> ({it['STOP_YUZDE']:.1f}%)</div>
+                <div><span>🗓️ Haftalık:</span> <b>{it['W_DURUM']}</b></div>
+                <div><span>📅 Günlük EMA34:</span> <b>{it['D_E34_VAL']:.2f}</b> · {it['D_E34_DURUM']} {it['D_E200_TAG']}</div>
+                <div><span>⏱️ 4S T3 / EMA34:</span> <b>{it['T3_DURUM']}</b> · {it['EMA34_DURUM']}</div>
+                <div><span>⚡ MACD (4S+1G):</span> <b>{it['MACD_DURUM']}</b></div>
+                <div><span>📐 ATR &amp; ADX:</span> <b>%{it['ATR_PCT']:.1f}</b> · ADX {it['ADX_DURUM']}</div>
+                <div><span>🎯 Stop / Hedef:</span> <b>{it['STOP_FIYAT']:.2f}</b> ({it['STOP_YUZDE']:.1f}%) → <b>{it['HEDEF_FIYAT']:.2f}</b> (+{it['HEDEF_YUZDE']:.1f}% · {it['RR']}R)</div>
+                <div><span>📊 RSI / Hacim:</span> <b>{rsi_txt}</b> · {it['HACIM_X']:.1f}x ({it['HACIM_M']:.1f}M ₺)</div>
+                <div><span>💪 XU100 RS:</span> <b>{it['RS_FARK']:+.1f}%</b></div>
               </div>
               <div class="t5-groups">{g_pills} <span class="sub" style="margin-left:6px;">{" · ".join(it['STRATEJILER'])}</span></div>
               <div class="t5-comment">💡 <b>Özet:</b> {arti_str}</div>
@@ -1875,11 +2144,11 @@ def build_full_html(
       {ek_tablo}
     </section>
 
-    <!-- 5) EN ALTTA: AKILLI TOP 5 SKORLAMA & YORUM MOTORU -->
+    <!-- 5) EN ALTTA: PRO MTF AKILLI TOP 5 SKORLAMA & YORUM MOTORU -->
     <section class="panel panel-ai" id="top5">
       <div class="phdr">
-        <div class="ptitle" style="color:#38bdf8;">🧠 EN MANTIKLI TOP 5 (AKILLI SKORLAMA &amp; YORUM)</div>
-        <div class="pmeta">Kriterler: Çoklu Onay (20) · Tillson T3 5/0.7 (18) · EMA34 (17) · RSI &amp; Pozitif Uyumsuzluk (15) · Hacim (15) · Mum Gücü (8) · XU100 RS (7)</div>
+        <div class="ptitle" style="color:#38bdf8;">🧠 EN MANTIKLI TOP 5 · PRO MTF ANALİZ (15DK CANLI FİYAT)</div>
+        <div class="pmeta">Haftalık Tillson T3 (16) · Günlük EMA34/T3 (16) · 4S T3/EMA34 (14) · MACD (12) · RSI &amp; Uyumsuzluk (12) · ATR Risk (10) · Hacim/ADX (10) · Çoklu/RS (10)</div>
       </div>
       <div class="t5-grid">{top5_cards_html}</div>
     </section>
@@ -2371,10 +2640,11 @@ def _gs_grup_kayitlarini_hazirla(ana_df, ek_df, dk_results, td_sonuclar, ortak_l
     en_mantikli_k = []
     for it in top5_list:
         if it["SKOR"] >= 70:
-            t3_ok = "T3✓" if "✓" in it["T3_DURUM"] else "T3✗"
-            e34_ok = "E34✓" if "✓" in it["EMA34_DURUM"] else "E34✗"
+            w_ok = "W:T3✓" if "✓" in it["W_DURUM"] else "W:T3✗"
+            d_ok = "D:E34✓" if "✓" in it["D_E34_DURUM"] else "D:E34✗"
+            m_ok = "MACD✓" if "✓" in it["MACD_DURUM"] else "MACD✗"
             div_ek = " DIV✓" if it["DIV_VAR"] else ""
-            etiket = f"[{it['SKOR']}/100] {t3_ok} {e34_ok}{div_ek} · {it['GRUP_STR']}"
+            etiket = f"[{it['SKOR']}/100] {w_ok} {d_ok} {m_ok} ATR:%{it['ATR_PCT']:.1f}{div_ek} · {it['GRUP_STR']}"
             en_mantikli_k.append({
                 "MUM": it["MUM"],
                 "SEMBOL": it["SEMBOL"],

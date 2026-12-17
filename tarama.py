@@ -1,0 +1,1429 @@
+# =====================================================================
+# BIST MASTER OTOMATİK TARAMA SİSTEMİ (GITHUB ACTIONS + GITHUB PAGES)
+# 1) DİP TARAMA + EMA SIKIŞMA & RSI (4S)
+# 2) DÜŞEN KIRILIMI (1S · 4S · GÜNLÜK · HAFTALIK)
+# 3) TD SEQUENTIAL (9-13-9 İDEAL AL & T-AL — GÜNLÜK & 4S)
+# 4) EK 4 STRATEJİ (TREND PULLBACK · TTM SQUEEZE · LİDER RS · AKILLI DİP)
+# =====================================================================
+
+import contextlib
+import io
+import logging
+import os
+import time
+import warnings
+from collections import defaultdict
+from datetime import datetime
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+warnings.filterwarnings("ignore")
+logging.getLogger("yfinance").setLevel(logging.CRITICAL)
+logging.getLogger("urllib3").setLevel(logging.CRITICAL)
+
+import numpy as np
+import pandas as pd
+import requests
+import yfinance as yf
+
+
+# =====================================================================
+# 1) TÜM STRATEJİ PARAMETRELERİ
+# =====================================================================
+
+# --- GENEL VERİ AYARLARI ---
+BATCH_SIZE = 60
+BATCH_SLEEP_SN = 0.8
+USE_DIV_ADJ = False
+HARIC_SEMBOLLER = {"ISATR", "ISBTR", "ISKUR", "ALTIN", "DMLKT"}
+
+# --- DÜŞEN KIRILIMI & TD SEQUENTIAL ---
+MAX_DIST = 5.0
+INCLUDE_RETEST = True
+USE_RECYCLE = True
+SADECE_KAPANMIS_MUM = False
+
+# --- ANA MOTOR 1: DİP TARAMA (4S) ---
+HIZLI_FIBO_PERIYOT = 13
+HIZLI_FIBO_SEVIYE = 0.382
+ANA_FIBO_PERIYOT = 21
+ANA_FIBO_SEVIYE = 0.618
+DIP_EMA_PERIYOT = 34
+DIP_MAKS_FIBO_FARK_YUZDE = 1.50
+DIP_MAKS_FIBO_USTU_YUZDE = 2.00
+DIP_RSI_ALT = 45.0
+DIP_RSI_UST = 60.0
+DIP_1BAR_MAKS_FIBO_USTU_YUZDE = 3.00
+DIP_1BAR_RSI_ALT = 45.0
+DIP_1BAR_RSI_UST = 65.0
+
+# --- ANA MOTOR 2: EMA SIKIŞMA & RSI (4S) ---
+EMA_PERIYOTLARI = (8, 21, 34, 55)
+RSI_PERIYOT = 14
+RSI_SINYAL_PERIYOT = 9
+EMA_MAKS_SIKISMA_YUZDE = 2.00
+EMA_MAKS_KIRILIM_UZAK_YUZDE = 2.50
+EMA_RSI_ALT = 50.0
+EMA_RSI_UST = 65.0
+EMA_1BAR_MAKS_UZAK_YUZDE = 3.50
+EMA_1BAR_RSI_ALT = 50.0
+EMA_1BAR_RSI_UST = 70.0
+
+# --- EK 4 STRATEJİ (4S) ---
+PB_MAKS_EMA21_UZAK_YUZDE = 3.0
+SQZ_MIN_HACIM_ORANI = 1.30
+RS_DIRENC_PERIYOT = 20
+RS_MIN_HACIM_ORANI = 1.50
+RS_MIN_XU100_FARK = 2.0
+DIV_MIN_RSI_ARTIS = 3.0
+
+HACIM_ORT_PERIYOT = 20
+ANA_HACIM_FILTRESI_AKTIF = False
+ANA_HACIM_CARPANI = 1.20
+MIN_4H_ISLEM_HACMI_TL = 0
+
+
+# =====================================================================
+# 2) BIST TÜM HİSSELER VE PAKETLİ VERİ İNDİRME
+# =====================================================================
+
+def get_all_bist_stocks():
+    headers = {"User-Agent": "Mozilla/5.0"}
+
+    # 1. Kaynak: TradingView Turkey Scanner
+    try:
+        url = "https://scanner.tradingview.com/turkey/scan"
+        payload = {
+            "filter": [
+                {"left": "exchange", "operation": "equal", "right": "BIST"},
+                {"left": "type", "operation": "equal", "right": "stock"},
+            ],
+            "options": {"lang": "tr"},
+            "markets": ["turkey"],
+            "symbols": {"query": {"types": []}, "tickers": []},
+            "columns": ["name"],
+            "sort": {"sortBy": "name", "sortOrder": "asc"},
+            "range": [0, 1500],
+        }
+        r = requests.post(url, json=payload, headers=headers, timeout=20)
+        r.raise_for_status()
+        data = r.json().get("data", [])
+        stocks = sorted({
+            item["s"].split(":")[1].strip().upper()
+            for item in data
+            if ":" in item.get("s", "")
+        })
+        stocks = [k for k in stocks if k.isalnum() and 3 <= len(k) <= 6 and k not in HARIC_SEMBOLLER]
+        if len(stocks) >= 150:
+            return stocks, False
+    except Exception as e:
+        print(f"TradingView API hatasi: {e}")
+
+    # 2. Kaynak (Yedek): Bigpara API
+    try:
+        r = requests.get("https://bigpara.hurriyet.com.tr/api/v1/hisse/list", headers=headers, timeout=20)
+        r.raise_for_status()
+        data = r.json().get("data", [])
+        stocks = sorted({
+            str(item.get("kod", "")).strip().upper()
+            for item in data
+            if item.get("kod") and str(item.get("tip", "H")).upper() == "H"
+        })
+        stocks = [k for k in stocks if k.isalnum() and 3 <= len(k) <= 6 and k not in HARIC_SEMBOLLER]
+        if len(stocks) >= 150:
+            return stocks, False
+    except Exception as e:
+        print(f"Bigpara API hatasi: {e}")
+
+    yedek = [
+        "AEFES", "AKBNK", "AKSEN", "ALARK", "ARCLK", "ASELS", "ASTOR", "BIMAS", "BRSAN", "CCOLA",
+        "CIMSA", "DOAS", "DOHOL", "ECILC", "EGEEN", "EKGYO", "ENJSA", "ENKAI", "EREGL", "FROTO",
+        "GARAN", "GESAN", "GUBRF", "HALKB", "HEKTS", "ISCTR", "KCHOL", "KONTR", "KRDMD", "MGROS",
+        "MIATK", "ODAS", "OTKAR", "OYAKC", "PETKM", "PGSUS", "SAHOL", "SASA", "SISE", "SMRTG",
+        "SOKM", "TAVHL", "TCELL", "THYAO", "TKFEN", "TOASO", "TSKB", "TTKOM", "TUPRS", "ULKER",
+        "VAKBN", "VESTL", "YEOTK", "YKBNK", "ZOREN",
+    ]
+    return [k for k in yedek if k not in HARIC_SEMBOLLER], True
+
+
+def download_in_batches(tickers, period, interval, batch_size=BATCH_SIZE):
+    frames = {}
+    toplam = len(tickers)
+    for i in range(0, toplam, batch_size):
+        batch = tickers[i : i + batch_size]
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                df = yf.download(
+                    batch,
+                    period=period,
+                    interval=interval,
+                    group_by="ticker",
+                    auto_adjust=USE_DIV_ADJ,
+                    progress=False,
+                    threads=True,
+                )
+            except Exception:
+                df = pd.DataFrame()
+
+        if df is None or df.empty:
+            continue
+
+        if not isinstance(df.columns, pd.MultiIndex):
+            if all(c in df.columns for c in ["Open", "High", "Low", "Close"]):
+                df_t = df.dropna(subset=["Open", "High", "Low", "Close"])
+                if not df_t.empty:
+                    frames[batch[0]] = df_t
+        else:
+            lvl0 = set(df.columns.get_level_values(0))
+            for tkr in batch:
+                if tkr in lvl0:
+                    sub = df[tkr]
+                    if all(c in sub.columns for c in ["Open", "High", "Low", "Close"]):
+                        df_t = sub.dropna(subset=["Open", "High", "Low", "Close"])
+                        if not df_t.empty:
+                            frames[tkr] = df_t
+
+        if i + batch_size < toplam:
+            time.sleep(BATCH_SLEEP_SN)
+    return frames
+
+
+# =====================================================================
+# 3) VERİ HAZIRLAMA YARDIMCILARI
+# =====================================================================
+
+def saatlik_temizle(df_1h):
+    if df_1h is None or df_1h.empty:
+        return None
+    cols = ["Open", "High", "Low", "Close"]
+    if not all(c in df_1h.columns for c in cols):
+        return None
+
+    out = df_1h[cols].dropna().copy()
+    if "Volume" in df_1h.columns:
+        out["Volume"] = df_1h.loc[out.index, "Volume"].fillna(0.0)
+    else:
+        out["Volume"] = 0.0
+
+    out = out[~out.index.duplicated(keep="last")].sort_index()
+    if out.index.tz is not None:
+        out.index = out.index.tz_convert("Europe/Istanbul").tz_localize(None)
+    try:
+        out = out.between_time("10:00", "18:15")
+    except Exception:
+        pass
+    return out if not out.empty else None
+
+
+def saatlikten_4s_yap(df_1h_clean):
+    if df_1h_clean is None or df_1h_clean.empty:
+        return None
+    df_tmp = df_1h_clean.copy()
+    df_tmp.index = df_tmp.index.map(
+        lambda ts: ts.replace(hour=17, minute=59) if ts.hour == 18 else ts
+    )
+    df_4h = df_tmp.resample("4h", origin="start_day", offset="2h").agg({
+        "Open": "first",
+        "High": "max",
+        "Low": "min",
+        "Close": "last",
+        "Volume": "sum",
+    }).dropna(subset=["Open", "High", "Low", "Close"])
+    return df_4h if not df_4h.empty else None
+
+
+def eksik_gunu_tamamla(df_d, df_h_clean):
+    if df_d is None or df_d.empty:
+        return None, False
+    df_d = df_d[["Open", "High", "Low", "Close"]].dropna().copy()
+    if df_d.index.tz is not None:
+        df_d.index = df_d.index.tz_convert("Europe/Istanbul").tz_localize(None)
+    df_d.index = df_d.index.normalize()
+
+    if df_h_clean is None or df_h_clean.empty:
+        return df_d, False
+
+    gunluk_h = df_h_clean[["Open", "High", "Low", "Close"]].resample("1D").agg({
+        "Open": "first", "High": "max", "Low": "min", "Close": "last",
+    }).dropna()
+
+    eksik_gunler = gunluk_h[gunluk_h.index > df_d.index[-1]]
+    if not eksik_gunler.empty:
+        df_d = pd.concat([df_d, eksik_gunler])
+        df_d = df_d[~df_d.index.duplicated(keep="last")].sort_index()
+        return df_d, True
+    return df_d, False
+
+
+def xu100_20bar_getiri_al() -> float:
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        try:
+            df = yf.download("XU100.IS", period="180d", interval="1h", auto_adjust=False, progress=False)
+            if isinstance(df.columns, pd.MultiIndex):
+                df.columns = df.columns.get_level_values(0)
+            c1 = saatlik_temizle(df)
+            df_4h = saatlikten_4s_yap(c1)
+            if df_4h is not None and len(df_4h) > RS_DIRENC_PERIYOT + 1:
+                c_now = float(df_4h["Close"].iloc[-1])
+                c_old = float(df_4h["Close"].iloc[-(RS_DIRENC_PERIYOT + 1)])
+                if c_old > 0:
+                    return (c_now / c_old - 1.0) * 100.0
+        except Exception:
+            pass
+    return 0.0
+
+
+# =====================================================================
+# 4) 4H İNDİKATÖRLER (DİP + EMA + EK 4 STRATEJİ)
+# =====================================================================
+
+def hesapla_ema(seri: pd.Series, periyot: int) -> pd.Series:
+    return seri.ewm(span=periyot, adjust=False).mean()
+
+
+def hesapla_rsi_wilder(close: pd.Series, periyot: int) -> pd.Series:
+    delta = close.diff()
+    gain = delta.clip(lower=0.0)
+    loss = -delta.clip(upper=0.0)
+
+    avg_gain = gain.ewm(alpha=1.0 / periyot, min_periods=periyot, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1.0 / periyot, min_periods=periyot, adjust=False).mean()
+
+    rs = avg_gain / avg_loss.replace(0.0, np.nan)
+    rsi = 100.0 - (100.0 / (1.0 + rs))
+    rsi = np.where((avg_loss == 0.0) & (avg_gain > 0.0), 100.0, rsi)
+    rsi = np.where((avg_loss == 0.0) & (avg_gain == 0.0), 50.0, rsi)
+    return pd.Series(rsi, index=close.index)
+
+
+def tum_indikatorleri_ekle(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+
+    hh_h = out["High"].rolling(HIZLI_FIBO_PERIYOT).max()
+    ll_h = out["Low"].rolling(HIZLI_FIBO_PERIYOT).min()
+    out["HizliFibo"] = hh_h - (hh_h - ll_h) * HIZLI_FIBO_SEVIYE
+
+    hh_a = out["High"].rolling(ANA_FIBO_PERIYOT).max()
+    ll_a = out["Low"].rolling(ANA_FIBO_PERIYOT).min()
+    out["AnaFibo"] = hh_a - (hh_a - ll_a) * ANA_FIBO_SEVIYE
+    out["UstFibo"] = np.maximum(out["HizliFibo"], out["AnaFibo"])
+
+    for p in sorted(set(EMA_PERIYOTLARI) | {9, DIP_EMA_PERIYOT}):
+        out[f"EMA{p}"] = hesapla_ema(out["Close"], p)
+
+    ema_kolon = [f"EMA{p}" for p in EMA_PERIYOTLARI]
+    out["EMA_UST"] = out[ema_kolon].max(axis=1)
+    out["EMA_ALT"] = out[ema_kolon].min(axis=1)
+    out["EMA_SIKISMA_YUZDE"] = np.where(
+        out["EMA_ALT"] > 0,
+        (out["EMA_UST"] - out["EMA_ALT"]) / out["EMA_ALT"] * 100.0,
+        np.nan,
+    )
+
+    out["RSI14"] = hesapla_rsi_wilder(out["Close"], RSI_PERIYOT)
+    out["RSI_EMA"] = hesapla_ema(out["RSI14"], RSI_SINYAL_PERIYOT)
+    out["VolSMA"] = out["Volume"].rolling(HACIM_ORT_PERIYOT).mean()
+
+    sma20 = out["Close"].rolling(20).mean()
+    std20 = out["Close"].rolling(20).std(ddof=0)
+    out["SMA20"] = sma20
+    out["BB_UST"] = sma20 + 2.0 * std20
+    out["BB_ALT"] = sma20 - 2.0 * std20
+
+    prev_c = out["Close"].shift(1)
+    tr = pd.concat([
+        out["High"] - out["Low"],
+        (out["High"] - prev_c).abs(),
+        (out["Low"] - prev_c).abs(),
+    ], axis=1).max(axis=1)
+    atr20 = tr.rolling(20).mean()
+    out["KC_UST"] = sma20 + 1.5 * atr20
+    out["KC_ALT"] = sma20 - 1.5 * atr20
+    out["SQZ_ON"] = (out["BB_ALT"] > out["KC_ALT"]) & (out["BB_UST"] < out["KC_UST"])
+
+    don_mid = (out["High"].rolling(20).max() + out["Low"].rolling(20).min()) / 2.0
+    out["SQZ_MOM"] = (out["Close"] - (don_mid + sma20) / 2.0).rolling(3).mean()
+
+    return out
+
+
+# =====================================================================
+# 5) MOTOR 1 & 2: DİP TARAMA + EMA SIKIŞMA (4S)
+# =====================================================================
+
+def dip_tek_mum(df: pd.DataFrame, idx: int) -> dict:
+    res = {"Valid": False, "Signal": False}
+    if idx < 1 or idx >= len(df):
+        return res
+    row, prev = df.iloc[idx], df.iloc[idx - 1]
+    vals = [
+        float(row["Close"]), float(prev["Close"]),
+        float(row["HizliFibo"]), float(row["AnaFibo"]), float(row["UstFibo"]),
+        float(row[f"EMA{DIP_EMA_PERIYOT}"]), float(prev[f"EMA{DIP_EMA_PERIYOT}"]),
+        float(row["RSI14"]),
+    ]
+    if not all(np.isfinite(v) for v in vals) or min(vals[:7]) <= 0:
+        return res
+    close, prev_close, hf, af, uf, ema_now, ema_prev, rsi = vals
+    fibo_fark = abs(hf - af) / ((hf + af) / 2.0) * 100.0
+    ust_uzak = (close - uf) / uf * 100.0
+
+    hacim_ok = True
+    if ANA_HACIM_FILTRESI_AKTIF:
+        vs = float(row["VolSMA"])
+        hacim_ok = np.isfinite(vs) and vs > 0 and float(row["Volume"]) >= vs * ANA_HACIM_CARPANI
+
+    sinyal = (
+        (fibo_fark <= DIP_MAKS_FIBO_FARK_YUZDE)
+        and (close > uf)
+        and (ust_uzak <= DIP_MAKS_FIBO_USTU_YUZDE)
+        and (close > ema_now and prev_close <= ema_prev)
+        and (DIP_RSI_ALT <= rsi <= DIP_RSI_UST)
+        and hacim_ok
+    )
+    res.update({"Valid": True, "Signal": sinyal, "FiboFark": fibo_fark, "UstUzak": ust_uzak})
+    return res
+
+
+def motor_dip_tarama(df: pd.DataFrame) -> Optional[dict]:
+    last_idx = len(df) - 1
+    cur = dip_tek_mum(df, last_idx)
+    if cur["Valid"] and cur["Signal"]:
+        return {"yas": "YENI", "fibo_fark": cur["FiboFark"], "uzak": cur["UstUzak"]}
+
+    prev = dip_tek_mum(df, last_idx - 1)
+    if prev["Valid"] and prev["Signal"]:
+        row = df.iloc[last_idx]
+        c, uf, ema, rsi = float(row["Close"]), float(row["UstFibo"]), float(row[f"EMA{DIP_EMA_PERIYOT}"]), float(row["RSI14"])
+        if all(np.isfinite(v) and v > 0 for v in [c, uf, ema]) and np.isfinite(rsi):
+            uzak = (c - uf) / uf * 100.0
+            if (c > ema) and (c > uf) and (uzak <= DIP_1BAR_MAKS_FIBO_USTU_YUZDE) and (DIP_1BAR_RSI_ALT <= rsi <= DIP_1BAR_RSI_UST):
+                return {"yas": "1 BAR ONCE", "fibo_fark": prev["FiboFark"], "uzak": uzak}
+    return None
+
+
+def ema_tek_mum(df: pd.DataFrame, idx: int) -> dict:
+    res = {"Valid": False, "Signal": False}
+    if idx < 1 or idx >= len(df):
+        return res
+    row, prev = df.iloc[idx], df.iloc[idx - 1]
+    vals = [
+        float(row["Open"]), float(row["Close"]), float(prev["Close"]),
+        float(row["EMA_UST"]), float(row["EMA_ALT"]), float(prev["EMA_UST"]),
+        float(row["EMA_SIKISMA_YUZDE"]), float(row["RSI14"]), float(prev["RSI14"]), float(row["RSI_EMA"]),
+    ]
+    if not all(np.isfinite(v) for v in vals) or min(vals[1:6]) <= 0:
+        return res
+    op, c, pc, eu, ea, peu, sik, rsi, prsi, rema = vals
+    uzak = (c - eu) / eu * 100.0
+
+    hacim_ok = True
+    if ANA_HACIM_FILTRESI_AKTIF:
+        vs = float(row["VolSMA"])
+        hacim_ok = np.isfinite(vs) and vs > 0 and float(row["Volume"]) >= vs * ANA_HACIM_CARPANI
+
+    sinyal = (
+        (sik <= EMA_MAKS_SIKISMA_YUZDE)
+        and (c > eu and pc <= peu)
+        and (c > op)
+        and (uzak <= EMA_MAKS_KIRILIM_UZAK_YUZDE)
+        and (EMA_RSI_ALT <= rsi <= EMA_RSI_UST)
+        and (rsi > prsi)
+        and (rsi > rema)
+        and hacim_ok
+    )
+    res.update({"Valid": True, "Signal": sinyal, "Sikisma": sik, "Uzak": uzak})
+    return res
+
+
+def motor_ema_sikisma(df: pd.DataFrame) -> Optional[dict]:
+    last_idx = len(df) - 1
+    cur = ema_tek_mum(df, last_idx)
+    if cur["Valid"] and cur["Signal"]:
+        return {"yas": "YENI", "sikisma": cur["Sikisma"], "uzak": cur["Uzak"]}
+
+    prev = ema_tek_mum(df, last_idx - 1)
+    if prev["Valid"] and prev["Signal"]:
+        row = df.iloc[last_idx]
+        c, eu, rsi, rema = float(row["Close"]), float(row["EMA_UST"]), float(row["RSI14"]), float(row["RSI_EMA"])
+        if all(np.isfinite(v) and v > 0 for v in [c, eu]) and np.isfinite(rsi) and np.isfinite(rema):
+            uzak = (c - eu) / eu * 100.0
+            if (c > eu) and (uzak <= EMA_1BAR_MAKS_UZAK_YUZDE) and (EMA_1BAR_RSI_ALT <= rsi <= EMA_1BAR_RSI_UST) and (rsi >= rema):
+                return {"yas": "1 BAR ONCE", "sikisma": prev["Sikisma"], "uzak": uzak}
+    return None
+
+
+def ema_dizilim_etiketi(row: pd.Series) -> str:
+    e8, e21, e34, e55 = (float(row[f"EMA{p}"]) for p in EMA_PERIYOTLARI)
+    if e8 > e21 > e34 > e55:
+        return "TAM BOĞA"
+    if e8 > e21 and e8 > e34:
+        return "TOPARLANMA"
+    return "DİP SIKIŞMA"
+
+
+# =====================================================================
+# 6) EK 4 STRATEJİ (4S)
+# =====================================================================
+
+def motor_trend_pullback(df: pd.DataFrame) -> Optional[dict]:
+    if len(df) < 60:
+        return None
+    row, prev = df.iloc[-1], df.iloc[-2]
+    e55_eski = float(df.iloc[-6]["EMA55"])
+    vals = [
+        float(row["Open"]), float(row["Close"]), float(row["Low"]),
+        float(row["EMA21"]), float(row["EMA34"]), float(row["EMA55"]),
+        e55_eski, float(prev["EMA21"]), float(prev["Close"]),
+        float(row["RSI14"]), float(prev["RSI14"]),
+    ]
+    if not all(np.isfinite(v) for v in vals) or min(vals[1], vals[3], vals[4], vals[5]) <= 0:
+        return None
+    op, c, lo, e21, e34, e55, _, pe21, pc, rsi, prsi = vals
+
+    trend_ok = (e21 > e55) and (e55 > e55_eski) and (c > e55)
+    son3_low = float(df["Low"].iloc[-3:].min())
+    destek_temas = (son3_low <= e21 * 1.015) and (son3_low >= e55 * 0.99)
+    tepki_ok = (c > op) and (c > e21) and ((pc <= pe21 * 1.015) or (lo <= e21 * 1.01))
+    uzak = (c - e21) / e21 * 100.0
+    if trend_ok and destek_temas and tepki_ok and (0.0 < uzak <= PB_MAKS_EMA21_UZAK_YUZDE) and (45.0 <= rsi <= 65.0) and (rsi > prsi):
+        return {"seviye": f"EMA21: {e21:.2f}", "not": f"Trend desteği tepkisi · +%{uzak:.1f}"}
+    return None
+
+
+def motor_ttm_squeeze(df: pd.DataFrame) -> Optional[dict]:
+    if len(df) < 30:
+        return None
+    row, prev = df.iloc[-1], df.iloc[-2]
+    vals = [
+        float(row["Open"]), float(row["Close"]), float(row["SMA20"]), float(row["BB_UST"]),
+        float(row["SQZ_MOM"]), float(prev["SQZ_MOM"]), float(row["Volume"]), float(row["VolSMA"]),
+    ]
+    if not all(np.isfinite(v) for v in vals) or min(vals[2], vals[3], vals[7]) <= 0:
+        return None
+    op, c, sma20, bb_ust, mom, pmom, vol, vsma = vals
+
+    sqz_n = int(df["SQZ_ON"].iloc[-5:].sum())
+    hx = vol / vsma
+    if sqz_n >= 2 and (mom > 0 and mom > pmom) and (c > op and c > sma20 and c >= (sma20 + bb_ust) / 2.0 and c <= bb_ust * 1.03) and hx >= SQZ_MIN_HACIM_ORANI:
+        durum = "FIRE" if not bool(row["SQZ_ON"]) else "SIKIŞIK ATAK"
+        return {"seviye": f"BB Üst: {bb_ust:.2f}", "not": f"Squeeze {sqz_n}B ({durum}) · {hx:.1f}x hacim"}
+    return None
+
+
+def motor_lider_rs(df: pd.DataFrame, xu100_getiri_20: float) -> Optional[dict]:
+    if len(df) < max(RS_DIRENC_PERIYOT + 5, 60):
+        return None
+    row, prev = df.iloc[-1], df.iloc[-2]
+    c_20_once = float(df["Close"].iloc[-(RS_DIRENC_PERIYOT + 1)])
+    prev_hh = float(df["High"].iloc[-(RS_DIRENC_PERIYOT + 1):-1].max())
+    vals = [
+        float(row["Open"]), float(row["Close"]), float(prev["Close"]),
+        float(row["EMA21"]), float(row["EMA55"]), float(row["Volume"]), float(row["VolSMA"]),
+        c_20_once, prev_hh,
+    ]
+    if not all(np.isfinite(v) for v in vals) or min(vals[1], vals[3], vals[4], vals[6], c_20_once, prev_hh) <= 0:
+        return None
+    op, c, pc, e21, e55, vol, vsma, _, _ = vals
+
+    rs_fark = ((c / c_20_once - 1.0) * 100.0) - xu100_getiri_20
+    uzak = (c - prev_hh) / prev_hh * 100.0
+    hx = vol / vsma
+    if (c > prev_hh and pc <= prev_hh and 0.0 < uzak <= 4.0) and (c > op and c > e21 > e55) and hx >= RS_MIN_HACIM_ORANI and rs_fark >= RS_MIN_XU100_FARK:
+        return {"seviye": f"Direnç: {prev_hh:.2f}", "not": f"{RS_DIRENC_PERIYOT}B Zirve +%{uzak:.1f} · XU100 +{rs_fark:.1f}%"}
+    return None
+
+
+def motor_akilli_dip_uyumsuzluk(df: pd.DataFrame) -> Optional[dict]:
+    if len(df) < 42:
+        return None
+    last_idx = len(df) - 1
+    p1 = df.iloc[last_idx - 35 : last_idx - 9]
+    p2 = df.iloc[last_idx - 9 : last_idx + 1]
+    if p1.empty or p2.empty:
+        return None
+
+    pos1 = df.index.get_loc(p1["Low"].idxmin())
+    pos2 = df.index.get_loc(p2["Low"].idxmin())
+    if (pos2 - pos1) < 5:
+        return None
+
+    l1, l2 = float(df.iloc[pos1]["Low"]), float(df.iloc[pos2]["Low"])
+    r1, r2 = float(df.iloc[pos1]["RSI14"]), float(df.iloc[pos2]["RSI14"])
+    row, prev = df.iloc[-1], df.iloc[-2]
+    vals = [
+        l1, l2, r1, r2, float(row["Open"]), float(row["Close"]), float(prev["Close"]),
+        float(prev["High"]), float(row["EMA9"]), float(prev["EMA9"]), float(row["RSI14"]), float(prev["RSI14"]),
+    ]
+    if not all(np.isfinite(v) for v in vals) or min(l1, l2, vals[5], vals[8]) <= 0:
+        return None
+    _, _, _, _, op, c, pc, ph, e9, pe9, rsi, prsi = vals
+
+    if (l2 < l1 * 0.995) and (r2 >= r1 + DIV_MIN_RSI_ARTIS) and (r1 <= 42.0) and (c > op) and ((c > e9 and pc <= pe9) or (c > ph)) and (rsi > prsi) and (rsi <= 58.0):
+        return {"seviye": f"Dip2: {l2:.2f}", "not": f"RSI Dip {r1:.0f}→{r2:.0f} · EMA9/Yapı dönüşü"}
+    return None
+
+
+# =====================================================================
+# 7) DÜŞEN KIRILIMI (FATHERPRO) & TD SEQUENTIAL (PINE v5 BİREBİR)
+# =====================================================================
+
+def check_trend_breakout(df, L, R, include_retest=True):
+    if df is None or df.empty:
+        return None
+    n = len(df)
+    if n <= (L + R + 2):
+        return None
+
+    highs = df["High"].values.astype(float)
+    lows = df["Low"].values.astype(float)
+    closes = df["Close"].values.astype(float)
+
+    pivots_h = []
+    for idx in range(L, n - R):
+        window = highs[idx - L : idx + R + 1]
+        if highs[idx] == np.max(window):
+            if pivots_h and (idx - pivots_h[-1][0]) <= R and highs[idx] == pivots_h[-1][1]:
+                pivots_h[-1] = (idx, highs[idx])
+            else:
+                pivots_h.append((idx, highs[idx]))
+
+    if len(pivots_h) < 2:
+        return None
+
+    i1, p1 = pivots_h[-2]
+    i2, p2 = pivots_h[-1]
+    if i2 == i1 or p2 >= p1:
+        return None
+
+    slope = (p2 - p1) / (i2 - i1)
+    proj_min = p2 + slope * ((n - 1) - i2)
+    prev_proj = proj_min - slope
+    if proj_min <= 0:
+        return None
+
+    fresh_bk = (closes[-1] > proj_min and closes[-2] <= prev_proj)
+    retest_bk = include_retest and (closes[-1] >= proj_min and lows[-1] <= proj_min)
+
+    if fresh_bk or retest_bk:
+        dist_min = ((closes[-1] - proj_min) / proj_min) * 100.0
+        if abs(dist_min) <= MAX_DIST:
+            return round(float(closes[-1]), 2), round(float(dist_min), 2)
+    return None
+
+
+def td_sequential_tara(df, setup_len=9, compare_bar=4, cd_len=13, use_recycle=True, son_mumu_atla=False):
+    if df is None or df.empty:
+        return None
+
+    df = df.dropna(subset=["Open", "High", "Low", "Close"]).copy()
+    if son_mumu_atla:
+        df = df.iloc[:-1]
+    if len(df) < 40:
+        return None
+
+    highs = df["High"].values.astype(float)
+    lows = df["Low"].values.astype(float)
+    closes = df["Close"].values.astype(float)
+    n = len(df)
+
+    buy_setup_count = 0
+    sell_setup_count = 0
+    buy_setup_max_th = np.nan
+    buy_setup_min_tl = np.nan
+    buy_setup_min_tr = np.nan
+    sell_setup_min_tl = np.nan
+    sell_setup_max_th = np.nan
+    sell_setup_max_tr = np.nan
+
+    tdst_res = np.nan
+    tdst_supp = np.nan
+    setup_stop_dn = np.nan
+    setup_stop_up = np.nan
+
+    buy_cd_active = False
+    buy_cd_count = 0
+    buy_cd8_close = np.nan
+    buy_cd_min_tl = np.nan
+    buy_cd_min_tr = np.nan
+    cd_stop_dn = np.nan
+    buy_cd_setup_range = np.nan
+
+    sell_cd_active = False
+    sell_cd_count = 0
+    sell_cd8_close = np.nan
+    sell_cd_max_th = np.nan
+    sell_cd_max_tr = np.nan
+    cd_stop_up = np.nan
+    sell_cd_setup_range = np.nan
+
+    last_buy9_any = -1
+    last_sell9_any = -1
+    last_buy_cd13 = -1
+    last_sell_cd13 = -1
+
+    sig_t_al = False
+    sig_9139_al = False
+
+    for i in range(n):
+        h, l, c = highs[i], lows[i], closes[i]
+        prev_c = closes[i - 1] if i > 0 else c
+        th = max(h, prev_c)
+        tl = min(l, prev_c)
+        tr = th - tl
+
+        buy_cond = (i >= compare_bar) and (c < closes[i - compare_bar])
+        sell_cond = (i >= compare_bar) and (c > closes[i - compare_bar])
+
+        if buy_cond:
+            buy_setup_count = 1 if buy_setup_count == setup_len else buy_setup_count + 1
+            sell_setup_count = 0
+            if buy_setup_count == 1:
+                buy_setup_max_th, buy_setup_min_tl, buy_setup_min_tr = th, tl, tr
+            else:
+                buy_setup_max_th = max(buy_setup_max_th, th)
+                if tl < buy_setup_min_tl:
+                    buy_setup_min_tl, buy_setup_min_tr = tl, tr
+        else:
+            buy_setup_count = 0
+
+        if sell_cond:
+            sell_setup_count = 1 if sell_setup_count == setup_len else sell_setup_count + 1
+            buy_setup_count = 0
+            if sell_setup_count == 1:
+                sell_setup_min_tl, sell_setup_max_th, sell_setup_max_tr = tl, th, tr
+            else:
+                sell_setup_min_tl = min(sell_setup_min_tl, tl)
+                if th > sell_setup_max_th:
+                    sell_setup_max_th, sell_setup_max_tr = th, tr
+        else:
+            sell_setup_count = 0
+
+        buy_perfected = (
+            buy_setup_count == setup_len and i >= 3
+            and min(lows[i], lows[i - 1]) <= min(lows[i - 2], lows[i - 3])
+        )
+        sell_perfected = (
+            sell_setup_count == setup_len and i >= 3
+            and max(highs[i], highs[i - 1]) >= max(highs[i - 2], highs[i - 3])
+        )
+
+        td_seq = 0.0
+        if buy_setup_count > 0:
+            td_seq = -9.1 if buy_perfected else -float(buy_setup_count)
+        elif sell_setup_count > 0:
+            td_seq = 9.1 if sell_perfected else float(sell_setup_count)
+
+        if buy_setup_count == setup_len:
+            tdst_res = buy_setup_max_th
+            setup_stop_dn = buy_setup_min_tl - buy_setup_min_tr
+            new_buy_range = buy_setup_max_th - buy_setup_min_tl
+            should_reset_buy = (
+                (not buy_cd_active) or (not use_recycle)
+                or (not np.isnan(buy_cd_setup_range) and buy_cd_setup_range > 0 and buy_cd_setup_range <= new_buy_range < buy_cd_setup_range * 1.618)
+            )
+            if should_reset_buy:
+                buy_cd_active, buy_cd_count, buy_cd8_close = True, 0, np.nan
+                buy_cd_min_tl, buy_cd_min_tr, buy_cd_setup_range = tl, tr, new_buy_range
+            sell_cd_active, sell_cd_count, sell_cd_setup_range = False, 0, np.nan
+
+        if sell_setup_count == setup_len:
+            tdst_supp = sell_setup_min_tl
+            setup_stop_up = sell_setup_max_th + sell_setup_max_tr
+            new_sell_range = sell_setup_max_th - sell_setup_min_tl
+            should_reset_sell = (
+                (not sell_cd_active) or (not use_recycle)
+                or (not np.isnan(sell_cd_setup_range) and sell_cd_setup_range > 0 and sell_cd_setup_range <= new_sell_range < sell_cd_setup_range * 1.618)
+            )
+            if should_reset_sell:
+                sell_cd_active, sell_cd_count, sell_cd8_close = True, 0, np.nan
+                sell_cd_max_th, sell_cd_max_tr, sell_cd_setup_range = th, tr, new_sell_range
+            buy_cd_active, buy_cd_count, buy_cd_setup_range = False, 0, np.nan
+
+        if buy_cd_active and not np.isnan(tdst_res) and c > tdst_res:
+            buy_cd_active, buy_cd_count, buy_cd_setup_range = False, 0, np.nan
+        if sell_cd_active and not np.isnan(tdst_supp) and c < tdst_supp:
+            sell_cd_active, sell_cd_count, sell_cd_setup_range = False, 0, np.nan
+
+        td_cd = 0.0
+        if buy_cd_active and i >= 2:
+            if tl < buy_cd_min_tl:
+                buy_cd_min_tl, buy_cd_min_tr = tl, tr
+            if c <= lows[i - 2]:
+                if buy_cd_count < cd_len - 1:
+                    buy_cd_count += 1
+                    td_cd = -float(buy_cd_count)
+                    if buy_cd_count == 8:
+                        buy_cd8_close = c
+                elif not np.isnan(buy_cd8_close) and l <= buy_cd8_close:
+                    buy_cd_count, td_cd = cd_len, -13.1
+                    cd_stop_dn = buy_cd_min_tl - buy_cd_min_tr
+                    buy_cd_active, buy_cd_setup_range = False, np.nan
+
+        if sell_cd_active and i >= 2:
+            if th > sell_cd_max_th:
+                sell_cd_max_th, sell_cd_max_tr = th, tr
+            if c >= highs[i - 2]:
+                if sell_cd_count < cd_len - 1:
+                    sell_cd_count += 1
+                    td_cd = float(sell_cd_count)
+                    if sell_cd_count == 8:
+                        sell_cd8_close = c
+                elif not np.isnan(sell_cd8_close) and h >= sell_cd8_close:
+                    sell_cd_count, td_cd = cd_len, 13.1
+                    cd_stop_up = sell_cd_max_th + sell_cd_max_tr
+                    sell_cd_active, sell_cd_setup_range = False, np.nan
+
+        if td_seq <= -9.0:
+            last_buy9_any = i
+        if td_seq >= 9.0:
+            last_sell9_any = i
+        if td_cd == -13.1:
+            last_buy_cd13 = i
+        if td_cd == 13.1:
+            last_sell_cd13 = i
+
+        if i == n - 1:
+            bs_buy9_any = (i - last_buy9_any) if last_buy9_any != -1 else None
+            bs_sell9_any = (i - last_sell9_any) if last_sell9_any != -1 else None
+            bs_buy_cd13 = (i - last_buy_cd13) if last_buy_cd13 != -1 else None
+            bs_sell_cd13 = (i - last_sell_cd13) if last_sell_cd13 != -1 else None
+
+            sig_t_al = (bs_buy_cd13 is not None and 0 < bs_buy_cd13 <= 7 and td_seq == 1.0)
+            sig_9139_al = (
+                bs_buy_cd13 is not None and bs_buy9_any is not None
+                and (bs_sell_cd13 is None or bs_sell_cd13 > bs_buy_cd13)
+                and td_seq == 1.0
+                and (bs_buy_cd13 - bs_buy9_any) > 8
+                and bs_buy9_any < bs_buy_cd13
+                and (bs_sell9_any is None or bs_sell9_any > bs_buy_cd13)
+                and bs_buy9_any < 5
+            )
+
+    sinyaller = []
+    if sig_9139_al:
+        sinyaller.append("9-13-9 İDEAL AL")
+    if sig_t_al:
+        sinyaller.append("T-AL")
+    if not sinyaller:
+        return None
+
+    return {
+        "Sinyal": " + ".join(sinyaller),
+        "Son Fiyat": round(float(closes[-1]), 2),
+        "Kurulum Stop Alt": round(float(setup_stop_dn), 2) if (not np.isnan(setup_stop_dn) and setup_stop_dn > 0) else None,
+        "Sayım Stop Alt": round(float(cd_stop_dn), 2) if (not np.isnan(cd_stop_dn) and cd_stop_dn > 0) else None,
+        "Mum Tarihi": str(df.index[-1])[:16],
+    }
+
+
+# =====================================================================
+# 8) ANA ÇALIŞTIRMA VE HTML SAYFASI ÜRETİMİ
+# =====================================================================
+
+def make_tv_link(sym, interval="240", cls="sym-link"):
+    url = f"https://tr.tradingview.com/chart/?symbol=BIST:{sym}&interval={interval}"
+    return f'<a href="{url}" target="_blank" rel="noopener noreferrer" class="{cls}">{sym} ↗</a>'
+
+
+def main():
+    baslangic = time.time()
+    simdi_ist = datetime.now(ZoneInfo("Europe/Istanbul"))
+    tr_time = simdi_ist.strftime("%d.%m.%Y %H:%M")
+    seans_acik = (simdi_ist.weekday() < 5) and (
+        (10 <= simdi_ist.hour < 18) or (simdi_ist.hour == 18 and simdi_ist.minute <= 15)
+    )
+    aktif_4s_saat = 10 if simdi_ist.hour < 14 else 14
+
+    print("1) XU100 referans ve BIST hisse listesi aliniyor...")
+    xu100_20b = xu100_20bar_getiri_al()
+    bist_hisseler, yedek_mi = get_all_bist_stocks()
+    tickers = [f"{s}.IS" for s in bist_hisseler]
+    print(f"   Toplam {len(bist_hisseler)} hisse bulundu.")
+
+    print("2) 1 saatlik veriler indiriliyor (1S & 4S)...")
+    data_1h_map = download_in_batches(tickers, period="1y", interval="1h", batch_size=BATCH_SIZE)
+
+    print("3) Gunluk veriler indiriliyor (1G & 1H)...")
+    data_1d_map = download_in_batches(tickers, period="2y", interval="1d", batch_size=BATCH_SIZE)
+
+    ana_sonuclar = []
+    ek_sonuclar = []
+    dk_results = {"1S": [], "4S": [], "GÜNLÜK": [], "HAFTALIK": []}
+    dk_multi = defaultdict(list)
+    td_sonuclar = []
+    td_ok_1d = 0
+    td_ok_4s = 0
+    tamamlanan_gun = 0
+
+    min_bar_4h = max(max(EMA_PERIYOTLARI), ANA_FIBO_PERIYOT, 35) + 15
+
+    for sym in bist_hisseler:
+        tkr = f"{sym}.IS"
+        df_1h_clean = saatlik_temizle(data_1h_map.get(tkr))
+        df_4h = saatlikten_4s_yap(df_1h_clean)
+        df_1d, eklendi = eksik_gunu_tamamla(data_1d_map.get(tkr), df_1h_clean)
+        if eklendi:
+            tamamlanan_gun += 1
+
+        # --- PANEL 1 & 4: DİP TARAMA, EMA SIKIŞMA VE EK 4 STRATEJİ (4S) ---
+        if df_4h is not None and len(df_4h) >= min_bar_4h:
+            df_ind = tum_indikatorleri_ekle(df_4h)
+            cur_row = df_ind.iloc[-1]
+            fiyat = float(cur_row["Close"])
+            vol_now = float(cur_row["Volume"])
+            hacim_tl_ok = (MIN_4H_ISLEM_HACMI_TL <= 0) or (np.isfinite(fiyat * vol_now) and (fiyat * vol_now) >= MIN_4H_ISLEM_HACMI_TL)
+
+            if hacim_tl_ok:
+                mum_zamani = df_ind.index[-1].strftime("%d.%m.%Y %H:%M")
+                vol_sma = float(cur_row["VolSMA"]) if np.isfinite(cur_row["VolSMA"]) else 0.0
+                hacim_orani = round(vol_now / vol_sma, 2) if vol_sma > 0 else 0.0
+                hacim_tl_m = round((fiyat * vol_now) / 1_000_000.0, 2)
+                rsi_val = float(cur_row["RSI14"])
+                rsi_ema = float(cur_row["RSI_EMA"])
+
+                c_20_once = float(df_ind["Close"].iloc[-(RS_DIRENC_PERIYOT + 1)])
+                rs_fark = round(((fiyat / c_20_once - 1.0) * 100.0) - xu100_20b, 2) if c_20_once > 0 else 0.0
+
+                dip_res = motor_dip_tarama(df_ind)
+                ema_res = motor_ema_sikisma(df_ind)
+                ana_var = (dip_res is not None) or (ema_res is not None)
+
+                if ana_var:
+                    cifte = (dip_res is not None) and (ema_res is not None)
+                    if cifte:
+                        tip, ad = "CIFTE_ONAY", "ÇİFTE ONAY"
+                        yeni_var = (dip_res["yas"] == "YENI") or (ema_res["yas"] == "YENI")
+                        yas = "YENI" if yeni_var else "1 BAR ONCE"
+                        uzak = min(dip_res["uzak"], ema_res["uzak"])
+                        onc = 0 if yeni_var else 1
+                    elif dip_res is not None:
+                        tip, ad, yas, uzak = "DIP", "DİP TARAMA", dip_res["yas"], dip_res["uzak"]
+                        onc = 2 if yas == "YENI" else 4
+                    else:
+                        tip, ad, yas, uzak = "EMA", "EMA SIKIŞMA", ema_res["yas"], ema_res["uzak"]
+                        onc = 3 if yas == "YENI" else 5
+
+                    hf, af, uf = float(cur_row["HizliFibo"]), float(cur_row["AnaFibo"]), float(cur_row["UstFibo"])
+                    guncel_ff = abs(hf - af) / ((hf + af) / 2.0) * 100.0 if (hf + af) > 0 else 0.0
+
+                    ana_sonuclar.append({
+                        "_oncelik": onc, "_tip": tip, "SEMBOL": sym, "MUM ZAMANI": mum_zamani,
+                        "STRATEJI": ad, "SINYAL YASI": yas,
+                        "DIP DURUM": dip_res["yas"] if dip_res else "-",
+                        "EMA DURUM": ema_res["yas"] if ema_res else "-",
+                        "FIYAT": round(fiyat, 2), "UST FIBO": round(uf, 2),
+                        "FIBO FARK %": round(dip_res["fibo_fark"] if dip_res else guncel_ff, 2),
+                        "EMA34": round(float(cur_row["EMA34"]), 2),
+                        "EMA ALT": round(float(cur_row["EMA_ALT"]), 2),
+                        "EMA UST": round(float(cur_row["EMA_UST"]), 2),
+                        "EMA SIKISMA %": round(ema_res["sikisma"] if ema_res else float(cur_row["EMA_SIKISMA_YUZDE"]), 2),
+                        "EMA DIZILIM": ema_dizilim_etiketi(cur_row),
+                        "KIRILIM UZAK %": round(uzak, 2),
+                        "RSI14": round(rsi_val, 2), "RSI EMA9": round(rsi_ema, 2),
+                        "HACIM ORANI": hacim_orani, "4H HACIM (M TL)": hacim_tl_m,
+                    })
+
+                pb_res = motor_trend_pullback(df_ind)
+                sqz_res = motor_ttm_squeeze(df_ind)
+                rs_res = motor_lider_rs(df_ind, xu100_20b)
+                div_res = motor_akilli_dip_uyumsuzluk(df_ind)
+
+                bulunanlar = []
+                if pb_res:
+                    bulunanlar.append(("PB", "TREND PULLBACK", pb_res))
+                if sqz_res:
+                    bulunanlar.append(("SQZ", "TTM SQUEEZE", sqz_res))
+                if rs_res:
+                    bulunanlar.append(("RS", "LİDER HİSSE (RS)", rs_res))
+                if div_res:
+                    bulunanlar.append(("DIV", "AKILLI DİP", div_res))
+
+                if bulunanlar:
+                    ek_sonuclar.append({
+                        "_adet": len(bulunanlar), "_ana_var": ana_var,
+                        "_pb": pb_res is not None, "_sqz": sqz_res is not None,
+                        "_rs": rs_res is not None, "_div": div_res is not None,
+                        "SEMBOL": sym, "MUM ZAMANI": mum_zamani,
+                        "STRATEJILER": " + ".join(x[1] for x in bulunanlar),
+                        "FIYAT": round(fiyat, 2),
+                        "KRITIK SEVIYE": " | ".join(x[2]["seviye"] for x in bulunanlar),
+                        "RSI14": round(rsi_val, 2), "XU100 FARK (20B %)": rs_fark,
+                        "HACIM ORANI": hacim_orani, "4H HACIM (M TL)": hacim_tl_m,
+                        "DETAY": " · ".join(x[2]["not"] for x in bulunanlar),
+                    })
+
+        # --- PANEL 2: DÜŞEN KIRILIMI (1S, 4S, 1G, 1H) ---
+        if df_1h_clean is not None:
+            r1 = check_trend_breakout(df_1h_clean, 55, 21, include_retest=INCLUDE_RETEST)
+            if r1:
+                dk_results["1S"].append({"Hisse": sym, "Fiyat": r1[0], "Uzaklık": r1[1]})
+                dk_multi[sym].append("1S")
+
+        if df_4h is not None:
+            r4 = check_trend_breakout(df_4h, 55, 21, include_retest=INCLUDE_RETEST)
+            if r4:
+                dk_results["4S"].append({"Hisse": sym, "Fiyat": r4[0], "Uzaklık": r4[1]})
+                dk_multi[sym].append("4S")
+
+        if df_1d is not None:
+            rd = check_trend_breakout(df_1d, 34, 13, include_retest=INCLUDE_RETEST)
+            if rd:
+                dk_results["GÜNLÜK"].append({"Hisse": sym, "Fiyat": rd[0], "Uzaklık": rd[1]})
+                dk_multi[sym].append("GÜNLÜK")
+
+            df_1w = df_1d.resample("W-FRI").agg({
+                "Open": "first", "High": "max", "Low": "min", "Close": "last",
+            }).dropna()
+            rw = check_trend_breakout(df_1w, 5, 2, include_retest=INCLUDE_RETEST)
+            if rw:
+                dk_results["HAFTALIK"].append({"Hisse": sym, "Fiyat": rw[0], "Uzaklık": rw[1]})
+                dk_multi[sym].append("HAFTALIK")
+
+        # --- PANEL 3: TD SEQUENTIAL (GÜNLÜK & 4S) ---
+        if df_1d is not None and len(df_1d) >= 40:
+            td_ok_1d += 1
+            atla_1d = SADECE_KAPANMIS_MUM and seans_acik and (df_1d.index[-1].date() == simdi_ist.date())
+            res_d = td_sequential_tara(df_1d, use_recycle=USE_RECYCLE, son_mumu_atla=atla_1d)
+            if res_d:
+                td_sonuclar.append({"Hisse": sym, "Periyot": "Günlük", **res_d})
+
+        if df_4h is not None and len(df_4h) >= 40:
+            td_ok_4s += 1
+            son_ts_4s = df_4h.index[-1]
+            atla_4s = (
+                SADECE_KAPANMIS_MUM and seans_acik
+                and (son_ts_4s.date() == simdi_ist.date())
+                and (son_ts_4s.hour == aktif_4s_saat)
+            )
+            res_4s = td_sequential_tara(df_4h, use_recycle=USE_RECYCLE, son_mumu_atla=atla_4s)
+            if res_4s:
+                td_sonuclar.append({"Hisse": sym, "Periyot": "4 Saatlik", **res_4s})
+
+    gecen_sure = time.time() - baslangic
+
+    ana_df = pd.DataFrame(ana_sonuclar).sort_values(by=["_oncelik", "KIRILIM UZAK %", "EMA SIKISMA %"]).reset_index(drop=True) if ana_sonuclar else pd.DataFrame()
+    ek_df = pd.DataFrame(ek_sonuclar).sort_values(by=["_ana_var", "_adet", "HACIM ORANI"], ascending=[False, False, False]).reset_index(drop=True) if ek_sonuclar else pd.DataFrame()
+
+    # --- HTML OLUŞTUR ---
+    html_icerik = build_full_html(
+        ana_df=ana_df, ek_df=ek_df, dk_results=dk_results, dk_multi=dk_multi,
+        td_sonuclar=td_sonuclar, td_ok_1d=td_ok_1d, td_ok_4s=td_ok_4s,
+        tamamlanan_gun=tamamlanan_gun, toplam_hisse=len(bist_hisseler),
+        tr_time=tr_time, gecen_sure=gecen_sure, xu100_20b=xu100_20b,
+        seans_acik=seans_acik, yedek_mi=yedek_mi,
+    )
+
+    os.makedirs("_site", exist_ok=True)
+    with open("_site/index.html", "w", encoding="utf-8") as f:
+        f.write(html_icerik)
+
+    print(
+        f"TAMAMLANDI ({gecen_sure:.1f} sn) | "
+        f"Ana: {len(ana_df)} | Dusen Kirilim: {sum(len(v) for v in dk_results.values())} | "
+        f"TD: {len(td_sonuclar)} | Ek 4: {len(ek_df)}"
+    )
+
+
+def build_full_html(
+    ana_df, ek_df, dk_results, dk_multi, td_sonuclar,
+    td_ok_1d, td_ok_4s, tamamlanan_gun, toplam_hisse,
+    tr_time, gecen_sure, xu100_20b, seans_acik, yedek_mi,
+):
+    # 1) ANA PANEL (DİP + EMA)
+    ana_n = len(ana_df)
+    cifte_n = int((ana_df["_tip"] == "CIFTE_ONAY").sum()) if ana_n else 0
+    dip_n = int((ana_df["DIP DURUM"] != "-").sum()) if ana_n else 0
+    ema_n = int((ana_df["EMA DURUM"] != "-").sum()) if ana_n else 0
+    yeni_n = int((ana_df["SINYAL YASI"] == "YENI").sum()) if ana_n else 0
+
+    ana_rows = ""
+    if ana_n > 0:
+        for _, r in ana_df.iterrows():
+            s = r["SEMBOL"]
+            tip = r["_tip"]
+            yeni = r["SINYAL YASI"] == "YENI"
+            if tip == "CIFTE_ONAY":
+                rcls = "row-gold"
+                sbadge = f'<span class="badge b-gold">⭐ ÇİFTE ONAY</span><div class="sub">Dip:{r["DIP DURUM"]} · EMA:{r["EMA DURUM"]}</div>'
+            elif tip == "DIP":
+                rcls = ""
+                sbadge = '<span class="badge b-dip">📉 DİP TARAMA</span>'
+            else:
+                rcls = ""
+                sbadge = '<span class="badge b-ema">⚡ EMA SIKIŞMA</span>'
+
+            yas_html = '<span class="dot-new">● YENİ</span>' if yeni else '<span class="dot-prev">◷ 1 BAR ÖNCE</span>'
+            uzak = float(r["KIRILIM UZAK %"])
+            u_clr = "#34d399" if uzak <= 1.5 else ("#fbbf24" if uzak <= 2.5 else "#f87171")
+            hx = float(r["HACIM ORANI"])
+            hx_html = f'<span class="vol-hi">🔥 {hx:.1f}x</span>' if hx >= 1.5 else f'<span class="sub">{hx:.1f}x ort.</span>'
+
+            ana_rows += f"""
+            <tr class="{rcls}" data-dip="{1 if r['DIP DURUM']!='-' else 0}" data-ema="{1 if r['EMA DURUM']!='-' else 0}" data-combo="{1 if tip=='CIFTE_ONAY' else 0}" data-new="{1 if yeni else 0}">
+              <td>{make_tv_link(s, '240')}<div class="sub">{r['MUM ZAMANI']}</div></td>
+              <td>{sbadge}<div style="margin-top:4px;">{yas_html}</div></td>
+              <td class="num price">{r['FIYAT']:.2f} ₺</td>
+              <td class="num"><div style="color:{'#38bdf8' if r['DIP DURUM']!='-' else '#64748b'};font-weight:600;">{r['UST FIBO']:.2f}</div><div class="sub">Fark:%{r['FIBO FARK %']:.2f} · E34:{r['EMA34']:.2f}</div></td>
+              <td class="num"><div style="color:{'#c4b5fd' if r['EMA DURUM']!='-' else '#64748b'};font-weight:600;">{r['EMA UST']:.2f} (%{r['EMA SIKISMA %']:.2f})</div><div class="sub">{r['EMA ALT']:.2f}–{r['EMA UST']:.2f} · {r['EMA DIZILIM']}</div></td>
+              <td class="num" style="color:{u_clr};font-weight:700;">+%{uzak:.2f}</td>
+              <td class="num"><div style="font-weight:600;">{r['RSI14']:.1f}</div><div class="sub">MA:{r['RSI EMA9']:.1f}</div></td>
+              <td class="num"><div>{r['4H HACIM (M TL)']:.2f}M</div><div>{hx_html}</div></td>
+            </tr>"""
+        ana_tablo = f"""
+        <div class="filters" id="aflt">
+          <button class="fbtn active" onclick="fAna('all',this)">Tümü ({ana_n})</button>
+          <button class="fbtn" onclick="fAna('combo',this)">⭐ Çifte Onay ({cifte_n})</button>
+          <button class="fbtn" onclick="fAna('dip',this)">📉 Dip Tarama ({dip_n})</button>
+          <button class="fbtn" onclick="fAna('ema',this)">⚡ EMA Sıkışma ({ema_n})</button>
+          <button class="fbtn" onclick="fAna('new',this)">● Sadece YENİ ({yeni_n})</button>
+        </div>
+        <div class="twrap"><table class="tbl" id="atbl">
+          <thead><tr>
+            <th>SEMBOL</th><th>STRATEJİ / YAŞ</th><th class="num">FİYAT</th>
+            <th class="num">ÜST FİBO / EMA34</th><th class="num">EMA BANDI</th>
+            <th class="num">KIRILIM %</th><th class="num">RSI 14</th><th class="num">4H HACİM</th>
+          </tr></thead><tbody>{ana_rows}</tbody></table></div>"""
+    else:
+        ana_tablo = '<div class="empty">🔍 Mevcut 4H mumda DİP TARAMA veya EMA SIKIŞMA kriterine uyan hisse bulunamadı.</div>'
+
+    # 2) DÜŞEN KIRILIMI PANELİ
+    dk_toplam_hits = sum(len(v) for v in dk_results.values())
+    multi_hits = [(k, v) for k, v in sorted(dk_multi.items()) if len(v) >= 2]
+    multi_html = ""
+    if multi_hits:
+        chips = "".join([
+            f'<div class="multi-chip">{make_tv_link(sym, "240")} <span class="multi-tfs">{" · ".join(tfs)}</span></div>'
+            for sym, tfs in multi_hits
+        ])
+        multi_html = f'<div class="multi-box"><div class="multi-title">🔥 ÇOKLU PERİYOT KIRILIMI ({len(multi_hits)} Hisse)</div><div class="multi-grid">{chips}</div></div>'
+
+    def dk_card(title, color, items, tv_tf):
+        items_sorted = sorted(items, key=lambda x: x["Uzaklık"])
+        if not items_sorted:
+            rhtml = '<tr><td colspan="3" class="empty-row">Kırılım bulunamadı</td></tr>'
+        else:
+            rhtml = "".join([
+                f'<tr><td>{make_tv_link(it["Hisse"], tv_tf)}{" 🔥" if len(dk_multi[it["Hisse"]])>=2 else ""}</td>'
+                f'<td class="num">{it["Fiyat"]:.2f} ₺</td>'
+                f'<td class="num {"dist-pos" if it["Uzaklık"]>=0 else "dist-neg"}">{it["Uzaklık"]:+.2f}%</td></tr>'
+                for it in items_sorted
+            ])
+        return f"""
+        <div class="dk-card">
+          <div class="dk-chdr" style="border-top:3px solid {color};">
+            <span>{title}</span>
+            <span class="dk-badge" style="background:{color}22;color:{color};">{len(items_sorted)} Hisse</span>
+          </div>
+          <table class="tbl"><thead><tr><th>HİSSE</th><th class="num">FİYAT</th><th class="num">UZAKLIK</th></tr></thead><tbody>{rhtml}</tbody></table>
+        </div>"""
+
+    # 3) TD SEQUENTIAL PANELİ
+    td_gunluk_n = sum(1 for r in td_sonuclar if r["Periyot"] == "Günlük")
+    td_4s_n = sum(1 for r in td_sonuclar if r["Periyot"] == "4 Saatlik")
+    td_rows = ""
+    if td_sonuclar:
+        td_df = pd.DataFrame(td_sonuclar).sort_values(by=["Periyot", "Sinyal", "Hisse"]).reset_index(drop=True)
+        for idx, row in td_df.iterrows():
+            tf_code = "D" if row["Periyot"] == "Günlük" else "240"
+            p_cls = "b-dip" if row["Periyot"] == "Günlük" else "b-ema"
+            s_cls = "b-gold" if "9-13-9" in row["Sinyal"] else "b-pb"
+            k_stop = f"{row['Kurulum Stop Alt']:.2f} ₺" if pd.notna(row["Kurulum Stop Alt"]) else "—"
+            s_stop = f"{row['Sayım Stop Alt']:.2f} ₺" if pd.notna(row["Sayım Stop Alt"]) else "—"
+            td_rows += f"""
+            <tr>
+              <td class="sub">{idx+1}</td>
+              <td>{make_tv_link(row['Hisse'], tf_code)}</td>
+              <td><span class="badge {p_cls}">{row['Periyot']}</span></td>
+              <td><span class="badge {s_cls}">{row['Sinyal']}</span></td>
+              <td class="num price">{row['Son Fiyat']:.2f} ₺</td>
+              <td class="num sub">{k_stop}</td>
+              <td class="num sub">{s_stop}</td>
+              <td class="sub">{row['Mum Tarihi']}</td>
+            </tr>"""
+    else:
+        td_rows = '<tr><td colspan="8" class="empty-row">9-13-9 İdeal Alış veya T-AL sinyali üreten hisse bulunamadı.</td></tr>'
+
+    # 4) EK 4 STRATEJİ PANELİ
+    ek_n = len(ek_df)
+    pb_n = int(ek_df["_pb"].sum()) if ek_n else 0
+    sqz_n = int(ek_df["_sqz"].sum()) if ek_n else 0
+    rs_n = int(ek_df["_rs"].sum()) if ek_n else 0
+    div_n = int(ek_df["_div"].sum()) if ek_n else 0
+    coklu_n = int((ek_df["_adet"] >= 2).sum()) if ek_n else 0
+
+    ek_rows = ""
+    if ek_n > 0:
+        for _, r in ek_df.iterrows():
+            roz = []
+            if r["_pb"]:
+                roz.append('<span class="badge b-pb">📈 PULLBACK</span>')
+            if r["_sqz"]:
+                roz.append('<span class="badge b-sqz">💣 SQUEEZE</span>')
+            if r["_rs"]:
+                roz.append('<span class="badge b-rs">🚀 LİDER RS</span>')
+            if r["_div"]:
+                roz.append('<span class="badge b-div">🧲 AKILLI DİP</span>')
+            ana_tag = '<span class="ana-tag">★ ANA</span>' if r["_ana_var"] else ""
+            rs_v = float(r["XU100 FARK (20B %)"])
+            rs_clr = "#34d399" if rs_v >= 0 else "#f87171"
+            hx = float(r["HACIM ORANI"])
+            hx_html = f'<span class="vol-hi">🔥 {hx:.1f}x</span>' if hx >= 1.5 else f'<span class="sub">{hx:.1f}x ort.</span>'
+
+            ek_rows += f"""
+            <tr class="{'row-gold' if r['_adet']>=2 else ''}"
+                data-pb="{1 if r['_pb'] else 0}" data-sqz="{1 if r['_sqz'] else 0}"
+                data-rs="{1 if r['_rs'] else 0}" data-div="{1 if r['_div'] else 0}"
+                data-multi="{1 if r['_adet']>=2 else 0}">
+              <td>{make_tv_link(r['SEMBOL'], '240')} {ana_tag}<div class="sub">{r['MUM ZAMANI']}</div></td>
+              <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{' '.join(roz)}</div></td>
+              <td class="num price">{r['FIYAT']:.2f} ₺</td>
+              <td class="num" style="font-weight:600;">{r['KRITIK SEVIYE']}</td>
+              <td class="num">{r['RSI14']:.1f}</td>
+              <td class="num" style="color:{rs_clr};font-weight:700;">{rs_v:+.1f}%</td>
+              <td class="num"><div>{r['4H HACIM (M TL)']:.2f}M</div><div>{hx_html}</div></td>
+              <td class="sub" style="color:#94a3b8;">{r['DETAY']}</td>
+            </tr>"""
+        ek_tablo = f"""
+        <div class="filters" id="eflt">
+          <button class="fbtn active" onclick="fEk('all',this)">Tümü ({ek_n})</button>
+          <button class="fbtn" onclick="fEk('pb',this)">📈 Pullback ({pb_n})</button>
+          <button class="fbtn" onclick="fEk('sqz',this)">💣 Squeeze ({sqz_n})</button>
+          <button class="fbtn" onclick="fEk('rs',this)">🚀 Lider RS ({rs_n})</button>
+          <button class="fbtn" onclick="fEk('div',this)">🧲 Akıllı Dip ({div_n})</button>
+          <button class="fbtn" onclick="fEk('multi',this)">🔥 Çoklu 2+ ({coklu_n})</button>
+        </div>
+        <div class="twrap"><table class="tbl" id="etbl">
+          <thead><tr>
+            <th>SEMBOL</th><th>STRATEJİ</th><th class="num">FİYAT</th><th class="num">KRİTİK SEVİYE</th>
+            <th class="num">RSI 14</th><th class="num">XU100 (20B)</th><th class="num">4H HACİM</th><th>DETAY</th>
+          </tr></thead><tbody>{ek_rows}</tbody></table></div>"""
+    else:
+        ek_tablo = '<div class="empty">🧪 Mevcut 4H mumda ek 4 stratejiden sinyal bulunamadı.</div>'
+
+    seans_rozet = '<span class="live-pill live-on">● SEANS AÇIK</span>' if seans_acik else '<span class="live-pill live-off">🌙 SEANS KAPALI</span>'
+    uyari = '<div class="warn">⚠ TradingView listesi alınamadığı için 55 hisseli yedek liste tarandı.</div>' if yedek_mi else ""
+
+    return f"""<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BIST Canlı Tarama Merkezi</title>
+  <style>
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0; padding: 0;
+      background: #070b14;
+      color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.45;
+    }}
+    .topbar {{
+      position: sticky; top: 0; z-index: 50;
+      background: rgba(11, 16, 32, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid #1e293b;
+      padding: 12px 18px;
+    }}
+    .topbar-in {{
+      max-width: 1320px; margin: 0 auto;
+      display: flex; justify-content: space-between; align-items: center;
+      flex-wrap: wrap; gap: 10px;
+    }}
+    .brand {{ font-size: 17px; font-weight: 800; color: #f8fafc; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+    .nav {{ display: flex; flex-wrap: wrap; gap: 6px; }}
+    .nav a {{
+      color: #cbd5e1; text-decoration: none; font-size: 12px; font-weight: 600;
+      background: #161f33; border: 1px solid #26334d; padding: 6px 11px; border-radius: 999px;
+    }}
+    .nav a:hover {{ background: #38bdf8; color: #070b14; border-color: #38bdf8; }}
+    .live-pill {{ font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; }}
+    .live-on {{ background: rgba(16,185,129,.18); color: #34d399; border: 1px solid rgba(16,185,129,.4); }}
+    .live-off {{ background: rgba(148,163,184,.14); color: #94a3b8; border: 1px solid rgba(148,163,184,.3); }}
+    .container {{ max-width: 1320px; margin: 0 auto; padding: 16px 14px 48px 14px; display: flex; flex-direction: column; gap: 20px; }}
+    .warn {{ background: rgba(245,158,11,.14); border: 1px solid rgba(245,158,11,.4); color: #fbbf24; padding: 10px 14px; border-radius: 10px; font-size: 13px; }}
+    .panel {{
+      background: linear-gradient(145deg, #0b1120 0%, #111827 100%);
+      border: 1px solid #1f2937; border-radius: 16px; padding: 18px 20px;
+      box-shadow: 0 12px 32px rgba(0,0,0,.4);
+      scroll-margin-top: 76px;
+    }}
+    .phdr {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding-bottom: 13px; border-bottom: 1px solid #1f2937; margin-bottom: 14px; }}
+    .ptitle {{ font-size: 18px; font-weight: 700; color: #f8fafc; }}
+    .pmeta {{ font-size: 12px; color: #94a3b8; }}
+    .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-bottom: 14px; }}
+    .kpi {{ background: rgba(30,41,59,.52); border: 1px solid #1e293b; border-radius: 12px; padding: 10px 12px; }}
+    .kpi-gold {{ background: rgba(245,158,11,.1); border-color: rgba(245,158,11,.35); }}
+    .kl {{ font-size: 10.5px; text-transform: uppercase; letter-spacing: .5px; color: #94a3b8; }}
+    .kv {{ font-size: 20px; font-weight: 700; margin-top: 2px; color: #f8fafc; }}
+    .filters {{ display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 12px; }}
+    .fbtn {{ background: #1e293b; color: #cbd5e1; border: 1px solid #334155; border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }}
+    .fbtn.active {{ background: #38bdf8; color: #070b14; border-color: #38bdf8; }}
+    .twrap {{ overflow-x: auto; border-radius: 12px; border: 1px solid #1e293b; background: rgba(15,23,42,.78); }}
+    .tbl {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+    .tbl thead th {{ text-align: left; padding: 10px 12px; font-size: 11px; color: #94a3b8; background: #0f172a; border-bottom: 1px solid #1e293b; white-space: nowrap; }}
+    .tbl tbody td {{ padding: 10px 12px; border-bottom: 1px solid rgba(30,41,59,.8); vertical-align: middle; white-space: nowrap; }}
+    .tbl tbody tr:last-child td {{ border-bottom: none; }}
+    .tbl tbody tr:hover {{ background: rgba(56,189,248,.06); }}
+    .row-gold {{ background: rgba(245,158,11,.07) !important; }}
+    .num {{ text-align: right !important; font-variant-numeric: tabular-nums; }}
+    .sym-link {{ color: #38bdf8; font-weight: 700; text-decoration: none; font-size: 13.5px; }}
+    .sym-link:hover {{ color: #7dd3fc; text-decoration: underline; }}
+    .price {{ font-weight: 700; color: #f8fafc; }}
+    .sub {{ font-size: 11px; color: #64748b; margin-top: 2px; }}
+    .badge {{ display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; }}
+    .b-gold {{ background: rgba(245,158,11,.2); color: #fcd34d; border: 1px solid rgba(245,158,11,.5); }}
+    .b-dip {{ background: rgba(56,189,248,.16); color: #38bdf8; border: 1px solid rgba(56,189,248,.38); }}
+    .b-ema {{ background: rgba(167,139,250,.16); color: #c4b5fd; border: 1px solid rgba(167,139,250,.38); }}
+    .b-pb {{ background: rgba(16,185,129,.16); color: #34d399; border: 1px solid rgba(16,185,129,.4); }}
+    .b-sqz {{ background: rgba(249,115,22,.16); color: #fb923c; border: 1px solid rgba(249,115,22,.4); }}
+    .b-rs {{ background: rgba(236,72,153,.16); color: #f472b6; border: 1px solid rgba(236,72,153,.4); }}
+    .b-div {{ background: rgba(45,212,191,.16); color: #2dd4bf; border: 1px solid rgba(45,212,191,.4); }}
+    .ana-tag {{ font-size: 10px; font-weight: 700; color: #fcd34d; background: rgba(245,158,11,.15); border: 1px solid rgba(245,158,11,.35); padding: 1px 6px; border-radius: 6px; margin-left: 4px; }}
+    .dot-new {{ font-size: 11px; font-weight: 700; color: #34d399; }}
+    .dot-prev {{ font-size: 11px; font-weight: 600; color: #fbbf24; }}
+    .vol-hi {{ font-size: 11px; font-weight: 700; color: #fb923c; }}
+    .empty, .empty-row {{ text-align: center; padding: 24px 14px !important; color: #94a3b8; font-size: 13px; }}
+    .multi-box {{ background: #131a2c; border: 1px solid rgba(245,158,11,.38); border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }}
+    .multi-title {{ font-size: 12.5px; font-weight: 700; color: #fcd34d; margin-bottom: 9px; }}
+    .multi-grid {{ display: flex; flex-wrap: wrap; gap: 8px; }}
+    .multi-chip {{ background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 5px 10px; font-size: 12px; }}
+    .multi-tfs {{ color: #94a3b8; font-size: 11px; margin-left: 4px; }}
+    .dk-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }}
+    .dk-card {{ background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; overflow: hidden; }}
+    .dk-chdr {{ display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; background: #162033; font-size: 12.5px; font-weight: 700; }}
+    .dk-badge {{ font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }}
+    .dist-pos {{ color: #34d399; font-weight: 700; }}
+    .dist-neg {{ color: #f87171; font-weight: 700; }}
+    .footer {{ text-align: center; font-size: 11.5px; color: #64748b; padding-top: 8px; }}
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-in">
+      <div class="brand">
+        📡 BIST CANLI TARAMA MERKEZİ {seans_rozet}
+        <span style="font-size:12px;font-weight:500;color:#94a3b8;">🕒 {tr_time} (30 dk otomatik)</span>
+      </div>
+      <div class="nav">
+        <a href="#ana">🚀 Dip &amp; EMA ({ana_n})</a>
+        <a href="#dusen">📊 Düşen Kırılımı ({dk_toplam_hits})</a>
+        <a href="#td">🎯 TD Sequential ({len(td_sonuclar)})</a>
+        <a href="#ek4">🧪 Ek 4 Strateji ({ek_n})</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="container">
+    {uyari}
+
+    <!-- 1) ANA TARAMA: DİP TARAMA + EMA SIKIŞMA -->
+    <section class="panel" id="ana">
+      <div class="phdr">
+        <div class="ptitle">🚀 ANA TARAMA: DİP TARAMA &amp; EMA SIKIŞMA (4 SAAT)</div>
+        <div class="pmeta">Taranan: {toplam_hisse} Hisse · Süre: {gecen_sure:.1f} sn · XU100 (20B): {xu100_20b:+.1f}%</div>
+      </div>
+      <div class="kpis">
+        <div class="kpi"><div class="kl">Ana Sinyal</div><div class="kv">{ana_n}</div></div>
+        <div class="kpi kpi-gold"><div class="kl" style="color:#fcd34d;">⭐ Çifte Onay</div><div class="kv" style="color:#fcd34d;">{cifte_n}</div></div>
+        <div class="kpi"><div class="kl">📉 Dip Tarama</div><div class="kv" style="color:#38bdf8;">{dip_n}</div></div>
+        <div class="kpi"><div class="kl">⚡ EMA Sıkışma</div><div class="kv" style="color:#c4b5fd;">{ema_n}</div></div>
+        <div class="kpi"><div class="kl">● Yeni Sinyal</div><div class="kv" style="color:#34d399;">{yeni_n}</div></div>
+      </div>
+      {ana_tablo}
+    </section>
+
+    <!-- 2) DÜŞEN KIRILIMI -->
+    <section class="panel" id="dusen">
+      <div class="phdr">
+        <div class="ptitle">📊 BIST DÜŞEN KIRILIMI TARAMA PANELİ</div>
+        <div class="pmeta">Retest: {"Açık" if INCLUDE_RETEST else "Kapalı"} · ADJ: {"Açık" if USE_DIV_ADJ else "Kapalı"} · Maks. Uzaklık: ±{MAX_DIST}%</div>
+      </div>
+      {multi_html}
+      <div class="dk-grid">
+        {dk_card("1 SAATLİK (1S)", "#38bdf8", dk_results["1S"], "60")}
+        {dk_card("4 SAATLİK (4S)", "#a78bfa", dk_results["4S"], "240")}
+        {dk_card("GÜNLÜK (1G)", "#34d399", dk_results["GÜNLÜK"], "D")}
+        {dk_card("HAFTALIK (1H)", "#fbbf24", dk_results["HAFTALIK"], "W")}
+      </div>
+    </section>
+
+    <!-- 3) TD SEQUENTIAL -->
+    <section class="panel" id="td">
+      <div class="phdr">
+        <div class="ptitle">🎯 TD SEQUENTIAL BIST TARAMA SONUÇLARI</div>
+        <div class="pmeta">Kriter: T-AL &amp; 9-13-9 İdeal Alış · Recycle: {"Açık" if USE_RECYCLE else "Kapalı"} · Tamamlanan Günlük: {tamamlanan_gun}</div>
+      </div>
+      <div class="kpis">
+        <div class="kpi"><div class="kl">Günlük Veri</div><div class="kv">{td_ok_1d}/{toplam_hisse}</div></div>
+        <div class="kpi"><div class="kl">4S Veri</div><div class="kv">{td_ok_4s}/{toplam_hisse}</div></div>
+        <div class="kpi"><div class="kl">Günlük Sinyal</div><div class="kv" style="color:#34d399;">{td_gunluk_n}</div></div>
+        <div class="kpi"><div class="kl">4S Sinyal</div><div class="kv" style="color:#c4b5fd;">{td_4s_n}</div></div>
+      </div>
+      <div class="twrap">
+        <table class="tbl">
+          <thead><tr>
+            <th>#</th><th>HİSSE</th><th>PERİYOT</th><th>SİNYAL</th>
+            <th class="num">SON FİYAT</th><th class="num">KURULUM STOP ALT</th><th class="num">SAYIM STOP ALT</th><th>MUM TARİHİ</th>
+          </tr></thead>
+          <tbody>{td_rows}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 4) EK 4 STRATEJİ -->
+    <section class="panel" id="ek4">
+      <div class="phdr">
+        <div class="ptitle">🧪 EK 4 STRATEJİ LABORATUVARI (4 SAAT)</div>
+        <div class="pmeta">Trend Pullback · TTM Squeeze · Lider Hisse (RS) · Akıllı Dip (RSI Uyumsuzluk)</div>
+      </div>
+      <div class="kpis">
+        <div class="kpi"><div class="kl">Toplam Aday</div><div class="kv">{ek_n}</div></div>
+        <div class="kpi"><div class="kl">📈 Pullback</div><div class="kv" style="color:#34d399;">{pb_n}</div></div>
+        <div class="kpi"><div class="kl">💣 Squeeze</div><div class="kv" style="color:#fb923c;">{sqz_n}</div></div>
+        <div class="kpi"><div class="kl">🚀 Lider RS</div><div class="kv" style="color:#f472b6;">{rs_n}</div></div>
+        <div class="kpi"><div class="kl">🧲 Akıllı Dip</div><div class="kv" style="color:#2dd4bf;">{div_n}</div></div>
+        <div class="kpi kpi-gold"><div class="kl" style="color:#fcd34d;">🔥 Çoklu 2+</div><div class="kv" style="color:#fcd34d;">{coklu_n}</div></div>
+      </div>
+      {ek_tablo}
+    </section>
+
+    <div class="footer">
+      BIST Master Otomatik Tarama · GitHub Actions ile hafta içi her 30 dakikada bir güncellenir · Veriler Yahoo Finance (~15 dk gecikmeli)
+    </div>
+  </div>
+
+  <script>
+    function fAna(mode, btn) {{
+      document.querySelectorAll('#aflt .fbtn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.querySelectorAll('#atbl tbody tr').forEach(tr => {{
+        var ok = true;
+        if (mode === 'combo') ok = tr.dataset.combo === '1';
+        else if (mode === 'dip') ok = tr.dataset.dip === '1';
+        else if (mode === 'ema') ok = tr.dataset.ema === '1';
+        else if (mode === 'new') ok = tr.dataset.new === '1';
+        tr.style.display = ok ? '' : 'none';
+      }});
+    }}
+    function fEk(mode, btn) {{
+      document.querySelectorAll('#eflt .fbtn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.querySelectorAll('#etbl tbody tr').forEach(tr => {{
+        var ok = true;
+        if (mode === 'pb') ok = tr.dataset.pb === '1';
+        else if (mode === 'sqz') ok = tr.dataset.sqz === '1';
+        else if (mode === 'rs') ok = tr.dataset.rs === '1';
+        else if (mode === 'div') ok = tr.dataset.div === '1';
+        else if (mode === 'multi') ok = tr.dataset.multi === '1';
+        tr.style.display = ok ? '' : 'none';
+      }});
+    }}
+  </script>
+</body>
+</html>"""
+
+
+if __name__ == "__main__":
+    main()

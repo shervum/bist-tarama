@@ -910,7 +910,7 @@ def main():
             hacim_tl_ok = (MIN_4H_ISLEM_HACMI_TL <= 0) or (np.isfinite(fiyat * vol_now) and (fiyat * vol_now) >= MIN_4H_ISLEM_HACMI_TL)
 
             if hacim_tl_ok:
-                mum_zamani = df_ind.index[-1].strftime("%d.%m.%Y %H:%M")
+                mum_zamani = tr_time
                 vol_sma = float(cur_row["VolSMA"]) if np.isfinite(cur_row["VolSMA"]) else 0.0
                 hacim_orani = round(vol_now / vol_sma, 2) if vol_sma > 0 else 0.0
                 hacim_tl_m = round((fiyat * vol_now) / 1_000_000.0, 2)
@@ -1240,7 +1240,7 @@ def build_full_html(
               <td class="num price">{row['Son Fiyat']:.2f} ₺</td>
               <td class="num sub">{k_stop}</td>
               <td class="num sub">{s_stop}</td>
-              <td class="sub">{row['Mum Tarihi']}</td>
+              <td class="sub">{tr_time}</td>
             </tr>"""
     else:
         td_rows = '<tr><td colspan="8" class="empty-row">9-13-9 İdeal Alış veya T-AL sinyali üreten hisse bulunamadı.</td></tr>'
@@ -1496,7 +1496,7 @@ def build_full_html(
         <table class="tbl">
           <thead><tr>
             <th>#</th><th>HİSSE</th><th>PERİYOT</th><th>SİNYAL</th>
-            <th class="num">SON FİYAT</th><th class="num">KURULUM STOP ALT</th><th class="num">SAYIM STOP ALT</th><th>MUM TARİHİ</th>
+            <th class="num">SON FİYAT</th><th class="num">KURULUM STOP ALT</th><th class="num">SAYIM STOP ALT</th><th>TARAMA SAATİ</th>
           </tr></thead>
           <tbody>{td_rows}</tbody>
         </table>

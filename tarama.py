@@ -3622,12 +3622,12 @@ GSHEET_SEKME_KOLONLARI = [
 
 # (Sekme Adi, Banner Basligi, Tab/Aksan Rengi RGB)
 GSHEET_SEKMELER = [
-    ("EN_MANTIKLILAR", "🧠 FATHERPRO · EN MANTIKLILAR (TOP 5 · SKOR ≥70)", (8, 145, 178)),
-    ("ORTAK_CIKANLAR", "⭐ FATHERPRO · ORTAK ÇIKANLAR (2+ GRUP ONAYI)",     (217, 119, 6)),
-    ("DUSEN_KIRILIMI", "📊 FATHERPRO · DÜŞEN KIRILIMI TAKİP LİSTESİ",      (234, 88, 12)),
-    ("DIP_VE_EMA",     "🚀 FATHERPRO · DİP TARAMA & EMA SIKIŞMA",          (2, 132, 199)),
-    ("TD_SEQUENTIAL",  "🎯 FATHERPRO · TD SEQUENTIAL (9-13-9 & T-AL)",     (5, 150, 105)),
-    ("KARMA_TARAMA",   "🧪 FATHERPRO · KARMA TARAMA",                       (124, 58, 237)),
+    ("TOP 5",          "🧠 FATHERPRO · TOP 5 (PRO v4 SENTEZ · VETO KİLİTLİ)", (8, 145, 178)),
+    ("ORTAK_CIKANLAR", "⭐ FATHERPRO · ORTAK ÇIKANLAR (2+ GRUP ONAYI)",        (217, 119, 6)),
+    ("DUSEN_KIRILIMI", "📊 FATHERPRO · DÜŞEN KIRILIMI (1S · 4S · 1G · 1H)",   (234, 88, 12)),
+    ("DIP_VE_EMA",     "🚀 FATHERPRO · DİP TARAMA & EMA SIKIŞMA (4S)",         (2, 132, 199)),
+    ("TD_SEQUENTIAL",  "🎯 FATHERPRO · TD SEQUENTIAL (9-13-9 & T-AL)",         (5, 150, 105)),
+    ("KARMA_TARAMA",   "🧪 FATHERPRO · KARMA TARAMA (VCP · 1G ÜÇLÜ · 4S)",    (124, 58, 237)),
 ]
 
 
@@ -3717,7 +3717,7 @@ def _gs_modern_sekme_tasarla(sh, ws, banner_baslik: str, rgb: tuple, sekme_index
         # Filtre sadece 2. satırdan başlar (1. satır banner merge olduğu için çakışmaz)
         {"setBasicFilter": {"filter": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 0, "endColumnIndex": 10}}}},
     ]
-    istekler += _gs_genislikler(sid, [145, 95, 290, 130, 145, 115, 105, 80, 110, 220])
+    istekler += _gs_genislikler(sid, [145, 95, 360, 130, 145, 115, 105, 80, 110, 220])
     sh.batch_update({"requests": istekler})
 
 
@@ -3792,24 +3792,24 @@ def _gs_ozet_karne_hazirla(sh, sep: str, tr_time: str):
 
     satirlar = []
     gorunen_isimler = [
-        ("EN_MANTIKLILAR", "🧠 EN MANTIKLILAR (TOP 5 · ≥70)"),
+        ("TOP 5",          "🧠 FATHERPRO TOP 5 (PRO v4)"),
         ("ORTAK_CIKANLAR", "⭐ ORTAK ÇIKANLAR (2+ Grup)"),
         ("DUSEN_KIRILIMI", "📊 DÜŞEN KIRILIMI"),
         ("DIP_VE_EMA",     "🚀 DİP TARAMA & EMA SIKIŞMA"),
         ("TD_SEQUENTIAL",  "🎯 TD SEQUENTIAL"),
-        ("KARMA_TARAMA",   "🧪 KARMA TARAMA"),
+        ("KARMA_TARAMA",   "🧪 KARMA TARAMA (VCP · 1G Üçlü · 4S)"),
     ]
 
     for idx, (sekme, ad) in enumerate(gorunen_isimler, start=3):
         satirlar.append([
             ad,
-            f"=COUNTA({sekme}!B3:B)",
-            f'=COUNTIF({sekme}!F3:F{sep}">0")',
-            f'=COUNTIF({sekme}!F3:F{sep}"<0")',
+            f"=COUNTA('{sekme}'!B3:B)",
+            f'=COUNTIF(\'{sekme}\'!F3:F{sep}">0")',
+            f'=COUNTIF(\'{sekme}\'!F3:F{sep}"<0")',
             f'=IF((C{idx}+D{idx})>0{sep}C{idx}/(C{idx}+D{idx}){sep}"")',
-            f'=IF(COUNT({sekme}!F3:F)>0{sep}AVERAGE({sekme}!F3:F){sep}"")',
-            f'=IF(COUNT({sekme}!F3:F)>0{sep}MAX({sekme}!F3:F){sep}"")',
-            f'=IF(COUNT({sekme}!F3:F)>0{sep}MIN({sekme}!F3:F){sep}"")',
+            f'=IF(COUNT(\'{sekme}\'!F3:F)>0{sep}AVERAGE(\'{sekme}\'!F3:F){sep}"")',
+            f'=IF(COUNT(\'{sekme}\'!F3:F)>0{sep}MAX(\'{sekme}\'!F3:F){sep}"")',
+            f'=IF(COUNT(\'{sekme}\'!F3:F)>0{sep}MIN(\'{sekme}\'!F3:F){sep}"")',
         ])
 
     t_row = 3 + len(satirlar)
@@ -3873,23 +3873,21 @@ def _gs_ozet_karne_hazirla(sh, sep: str, tr_time: str):
 
 
 def _gs_grup_kayitlarini_hazirla(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5_list, rsi_haritasi, tr_time) -> dict:
-    # 0) EN_MANTIKLILAR (Top 5 icinden Skor >= 70 olanlar)
-    en_mantikli_k = []
+    # 0) TOP 5 (FATHERPRO PRO v4 Top 5 listesi)
+    top5_k = []
     for it in top5_list:
-        if it["SKOR"] >= 70:
-            w_ok = "W:T3✓" if "✓" in it["W_DURUM"] else "W:T3✗"
-            d_ok = "D:E34✓" if "✓" in it["D_E34_DURUM"] else "D:E34✗"
-            st_ok = "ST✓" if "✓" in it["ST_DURUM"] else "ST✗"
-            m_ok = "MACD✓" if "✓" in it["MACD_DURUM"] else "MACD✗"
-            div_ek = " DIV✓" if it["DIV_VAR"] else ""
-            etiket = f"[{it['SKOR']}/100] {w_ok} {d_ok} {st_ok} {m_ok} ATR:%{it['ATR_PCT']:.1f}{div_ek} · {it['GRUP_STR']}"
-            en_mantikli_k.append({
-                "MUM": it["MUM"],
-                "SEMBOL": it["SEMBOL"],
-                "STRATEJILER": [etiket],
-                "FIYAT": it["TARAMA_FIYATI"],
-                "RSI": it["RSI"],
-            })
+        etiket = (
+            f"[{it['SKOR']}/100] {it['SETUP_TIP']} · "
+            f"Alım:{it['ALIM_ALT']:.2f}-{it['ALIM_UST']:.2f} · "
+            f"Stop:{it['STOP_FIYAT']:.2f} · Hedef:{it['HEDEF_FIYAT']:.2f} ({it['RR']}R)"
+        )
+        top5_k.append({
+            "MUM": it["MUM"],
+            "SEMBOL": it["SEMBOL"],
+            "STRATEJILER": [etiket],
+            "FIYAT": it["TARAMA_FIYATI"],
+            "RSI": it["RSI"],
+        })
 
     # 1) ORTAK_CIKANLAR
     ortak_k = [
@@ -3947,7 +3945,7 @@ def _gs_grup_kayitlarini_hazirla(ana_df, ek_df, dk_results, td_sonuclar, ortak_l
             })
 
     return {
-        "EN_MANTIKLILAR": en_mantikli_k,
+        "TOP 5": top5_k,
         "ORTAK_CIKANLAR": ortak_k,
         "DUSEN_KIRILIMI": dusen_k,
         "DIP_VE_EMA": dip_k,
@@ -3984,19 +3982,28 @@ def google_sheets_aktar(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5
 
         sep = _gs_ayirac_bul(sh)
 
-        # Eski EK_4_STRATEJI sekmesi varsa KARMA_TARAMA olarak yeniden adlandir
+        # Eski EK_4_STRATEJI veya EN_MANTIKLILAR sekmesi varsa guncel panele gore temize cek
         mevcut_adlar = {w.title for w in sh.worksheets()}
+        temize_cek = ("EN_MANTIKLILAR" in mevcut_adlar) and ("TOP 5" not in mevcut_adlar)
+
         if "EK_4_STRATEJI" in mevcut_adlar and "KARMA_TARAMA" not in mevcut_adlar:
             try:
                 ws_eski_ek = sh.worksheet("EK_4_STRATEJI")
                 ws_eski_ek.update_title("KARMA_TARAMA")
-                _gs_modern_sekme_tasarla(sh, ws_eski_ek, "🧪 FATHERPRO · KARMA TARAMA", (124, 58, 237), 5)
                 mevcut_adlar = {w.title for w in sh.worksheets()}
             except Exception:
                 pass
 
-        # Yeni 6 modern sekmeyi hazirla (yoksa olustur ve tasarla)
-        ilk_gecis_sifirlama = ("TUM_SINYALLER" in mevcut_adlar)
+        if temize_cek:
+            try:
+                ws_eski_top = sh.worksheet("EN_MANTIKLILAR")
+                ws_eski_top.update_title("TOP 5")
+                mevcut_adlar = {w.title for w in sh.worksheets()}
+            except Exception:
+                pass
+
+        # Yeni 6 modern sekmeyi hazirla (yoksa olustur, temize_cek modunda eski satirlari sifirla)
+        ilk_gecis_sifirlama = ("TUM_SINYALLER" in mevcut_adlar) or temize_cek
 
         ws_map = {}
         for idx_s, (sekme_ad, banner, rgb) in enumerate(GSHEET_SEKMELER, start=1):
@@ -4006,22 +4013,24 @@ def google_sheets_aktar(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5
             else:
                 ws = sh.worksheet(sekme_ad)
             ws_map[sekme_ad] = ws
+            if temize_cek and not yeni_acildi:
+                ws.batch_clear([f"A3:J{max(ws.row_count, 3)}"])
             if yeni_acildi or ilk_gecis_sifirlama:
                 _gs_modern_sekme_tasarla(sh, ws, banner, rgb, idx_s)
 
         # Özet karne her zaman en solda (index 0) ve güncel
         _gs_ozet_karne_hazirla(sh, sep, tr_time)
 
-        # Eski karisik TUM_SINYALLER sekmesini temizle (tum eski hisseler silinir)
-        if ilk_gecis_sifirlama:
+        # Eski karisik TUM_SINYALLER sekmesini temizle
+        if "TUM_SINYALLER" in mevcut_adlar:
             try:
                 sh.del_worksheet(sh.worksheet("TUM_SINYALLER"))
-                print("[GSHEET] Eski TUM_SINYALLER sekmesi temizlendi, 6 modern sekme sifirdan hazirlandi.")
+                print("[GSHEET] Eski TUM_SINYALLER sekmesi temizlendi.")
             except Exception as e:
                 print(f"[GSHEET] Eski sekme silinirken uyari: {e}")
 
-        # Sadece 14:00-14:40 ve 18:00-19:00 kapanislarinda yeni hisse ekle
-        if not _gs_kayit_saati_mi(simdi_ist):
+        # Sadece 14:00-14:40 ve 18:00-19:00 kapanislarinda (veya tek seferlik temize_cek gecisinde) yaz
+        if (not temize_cek) and (not _gs_kayit_saati_mi(simdi_ist)):
             print(f"[GSHEET] Saat {tr_time} (kayit saatleri: 14:00-14:40 & 18:00-19:00). Sekmeler hazir, yeni hisse eklenmedi.")
             return
 
@@ -4035,11 +4044,12 @@ def google_sheets_aktar(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5
                 ws_map[sekme_ad],
                 grup_verileri[sekme_ad],
                 sep,
-                ustune_yaz=(sekme_ad == "EN_MANTIKLILAR"),
+                ustune_yaz=(sekme_ad == "TOP 5"),
             )
             ozet_log.append(f"{sekme_ad}:+{yeni_n}/{gunc_n}")
 
-        print(f"[GSHEET] Kapanis kaydi tamamlandi ({tr_time}) | {' | '.join(ozet_log)}")
+        mod_etiket = "TEMIZE CEKILDI VE GUNCELLENDI" if temize_cek else "Kapanis kaydi tamamlandi"
+        print(f"[GSHEET] {mod_etiket} ({tr_time}) | {' | '.join(ozet_log)}")
     except Exception as e:
         print(f"[GSHEET] Aktarim hatasi (web paneli etkilenmedi): {e}")
 

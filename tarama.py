@@ -8,8 +8,10 @@
 
 import contextlib
 import io
+import json
 import logging
 import os
+import re
 import time
 import warnings
 from collections import defaultdict
@@ -81,6 +83,10 @@ HACIM_ORT_PERIYOT = 20
 ANA_HACIM_FILTRESI_AKTIF = False
 ANA_HACIM_CARPANI = 1.20
 MIN_4H_ISLEM_HACMI_TL = 0
+
+# --- GOOGLE E-TABLOLAR (GITHUB SECRETS ILE OTOMATIK AKTARIM) ---
+GSHEET_TABLO_ADI = "BIST_4H_TEK_TABLO"
+AYNI_HISSE_TEKRAR_EKLEME = True
 
 
 # =====================================================================
@@ -852,6 +858,7 @@ def main():
     dk_results = {"1S": [], "4S": [], "GÜNLÜK": [], "HAFTALIK": []}
     dk_multi = defaultdict(list)
     td_sonuclar = []
+    rsi_haritasi = {}
     td_ok_1d = 0
     td_ok_4s = 0
     tamamlanan_gun = 0
@@ -881,6 +888,8 @@ def main():
                 hacim_tl_m = round((fiyat * vol_now) / 1_000_000.0, 2)
                 rsi_val = float(cur_row["RSI14"])
                 rsi_ema = float(cur_row["RSI_EMA"])
+                if np.isfinite(rsi_val):
+                    rsi_haritasi[sym] = round(rsi_val, 2)
 
                 c_20_once = float(df_ind["Close"].iloc[-(RS_DIRENC_PERIYOT + 1)])
                 rs_fark = round(((fiyat / c_20_once - 1.0) * 100.0) - xu100_20b, 2) if c_20_once > 0 else 0.0
@@ -1017,6 +1026,16 @@ def main():
     os.makedirs("_site", exist_ok=True)
     with open("_site/index.html", "w", encoding="utf-8") as f:
         f.write(html_icerik)
+
+    # --- GOOGLE E-TABLOLAR OTOMATİK AKTARIM (SECRET TANIMLIYSA) ---
+    google_sheets_aktar(
+        ana_df=ana_df,
+        ek_df=ek_df,
+        dk_results=dk_results,
+        td_sonuclar=td_sonuclar,
+        rsi_haritasi=rsi_haritasi,
+        tr_time=tr_time,
+    )
 
     print(
         f"TAMAMLANDI ({gecen_sure:.1f} sn) | "
@@ -1423,6 +1442,428 @@ def build_full_html(
   </script>
 </body>
 </html>"""
+
+
+# =====================================================================
+# 9) GOOGLE E-TABLOLAR OTOMATİK AKTARIM (4 AYRI GRUP + ÖZET KARNE)
+# =====================================================================
+
+GSHEET_BASLIKLAR = [
+    "TARAMA TARİHİ",
+    "SEMBOL",
+    "GRUP",
+    "STRATEJİ",
+    "TARAMA FİYATI",
+    "GÜNCEL FİYAT (15DK)",
+    "FARK %",
+    "GÜNLÜK %",
+    "RSI 14",
+    "GRAFİK",
+    "NOTUM",
+]
+
+GRUP_SIRASI = ["ANA", "DÜŞEN", "TD", "EK 4"]
+
+
+def _gs_renk(r, g, b):
+    return {"red": r / 255.0, "green": g / 255.0, "blue": b / 255.0}
+
+
+def _gs_guvenli_guncelle(ws, aralik: str, veriler: list):
+    try:
+        ws.update(values=veriler, range_name=aralik, value_input_option="USER_ENTERED")
+    except TypeError:
+        ws.update(aralik, veriler, value_input_option="USER_ENTERED")
+
+
+def _gs_ayirac_bul(sh) -> str:
+    try:
+        meta = sh.fetch_sheet_metadata()
+        locale = str(meta.get("properties", {}).get("locale", "tr_TR")).lower()
+    except Exception:
+        locale = "tr_TR"
+    noktali = (
+        "tr", "de", "fr", "es", "it", "pt", "nl", "ru", "pl",
+        "sv", "da", "fi", "no", "cs", "hu", "ro", "el", "uk",
+        "bg", "sk", "hr", "sl", "vi", "id",
+    )
+    return ";" if locale.startswith(noktali) else ","
+
+
+def _gs_satir_formulleri(satir_no: int, sep: str) -> tuple:
+    f_guncel = f'=IFERROR(GOOGLEFINANCE("IST:"&B{satir_no}{sep}"price"){sep}"")'
+    f_fark = f'=IF(AND(ISNUMBER(F{satir_no}){sep}ISNUMBER(E{satir_no}){sep}E{satir_no}>0){sep}(F{satir_no}-E{satir_no})/E{satir_no}{sep}"")'
+    f_gunluk = f'=IFERROR(GOOGLEFINANCE("IST:"&B{satir_no}{sep}"changepct")/100{sep}"")'
+    f_link = f'=HYPERLINK("https://tr.tradingview.com/chart/?symbol=BIST:"&B{satir_no}&"&interval=240"{sep}"4H Grafik ↗")'
+    return f_guncel, f_fark, f_gunluk, f_link
+
+
+def _gs_gruplari_birlestir(eski: str, yeni_liste: list) -> str:
+    parcalar = {x.strip().upper() for x in eski.split("+") if x.strip()}
+    for g in yeni_liste:
+        g_t = g.strip().upper()
+        if g_t:
+            parcalar.add(g_t)
+    # Eski "EK" veya "EK 4" normalize
+    if "EK" in parcalar:
+        parcalar.discard("EK")
+        parcalar.add("EK 4")
+    sirali = [g for g in GRUP_SIRASI if g in parcalar]
+    diger = sorted(parcalar - set(sirali))
+    return " + ".join(sirali + diger)
+
+
+def _gs_strateji_birlestir(eski: str, yeni_liste: list) -> str:
+    sonuc = [x.strip() for x in eski.split("+") if x.strip()]
+    for st in yeni_liste:
+        st_t = st.strip()
+        if st_t and st_t not in sonuc:
+            sonuc.append(st_t)
+    return " + ".join(sonuc)
+
+
+def _gs_kurallari_temizle(sh, sid: int):
+    try:
+        meta = sh.fetch_sheet_metadata()
+        smeta = next((s for s in meta.get("sheets", []) if s.get("properties", {}).get("sheetId") == sid), {})
+        temizlik = [{"deleteConditionalFormatRule": {"sheetId": sid, "index": 0}} for _ in range(len(smeta.get("conditionalFormats", [])))]
+        for b in smeta.get("bandedRanges", []):
+            temizlik.append({"deleteBanding": {"bandedRangeId": b["bandedRangeId"]}})
+        if temizlik:
+            sh.batch_update({"requests": temizlik})
+    except Exception:
+        pass
+
+
+def _gs_genislikler(sid: int, px_list: list) -> list:
+    return [
+        {
+            "updateDimensionProperties": {
+                "range": {"sheetId": sid, "dimension": "COLUMNS", "startIndex": i, "endIndex": i + 1},
+                "properties": {"pixelSize": px},
+                "fields": "pixelSize",
+            }
+        }
+        for i, px in enumerate(px_list)
+    ]
+
+
+def _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time) -> list:
+    """4 grubu (ANA, DUSEN, TD, EK 4) sembol bazinda tek satirda birlestirir."""
+    birlesik = {}
+
+    def ekle(sembol: str, grup: str, stratejiler: list, fiyat: float, mum: str):
+        s = sembol.strip().upper()
+        if not s or not np.isfinite(fiyat) or fiyat <= 0:
+            return
+        if s not in birlesik:
+            birlesik[s] = {
+                "MUM": mum,
+                "SEMBOL": s,
+                "GRUPLAR": [],
+                "STRATEJILER": [],
+                "FIYAT": float(fiyat),
+                "RSI": rsi_haritasi.get(s, ""),
+            }
+        if grup not in birlesik[s]["GRUPLAR"]:
+            birlesik[s]["GRUPLAR"].append(grup)
+        for st in stratejiler:
+            st_t = st.strip()
+            if st_t and st_t not in birlesik[s]["STRATEJILER"]:
+                birlesik[s]["STRATEJILER"].append(st_t)
+
+    # 1) ANA GRUBU (DİP TARAMA + EMA SIKIŞMA)
+    if ana_df is not None and not ana_df.empty:
+        for _, r in ana_df.iterrows():
+            ekle(str(r["SEMBOL"]), "ANA", [str(r["STRATEJI"])], float(r["FIYAT"]), str(r["MUM ZAMANI"]))
+
+    # 2) DÜŞEN KIRILIMI GRUBU (1S, 4S, GÜNLÜK, HAFTALIK)
+    for tf_ad in ("1S", "4S", "GÜNLÜK", "HAFTALIK"):
+        for it in dk_results.get(tf_ad, []):
+            ekle(str(it["Hisse"]), "DÜŞEN", [f"DÜŞEN ({tf_ad})"], float(it["Fiyat"]), tr_time)
+
+    # 3) TD SEQUENTIAL GRUBU (Günlük & 4 Saatlik)
+    for r in td_sonuclar:
+        per = "1G" if r["Periyot"] == "Günlük" else "4S"
+        st_etiketleri = []
+        if "9-13-9" in r["Sinyal"]:
+            st_etiketleri.append(f"TD 9-13-9 ({per})")
+        if "T-AL" in r["Sinyal"]:
+            st_etiketleri.append(f"TD T-AL ({per})")
+        ekle(str(r["Hisse"]), "TD", st_etiketleri or [f"TD ({per})"], float(r["Son Fiyat"]), tr_time)
+
+    # 4) EK 4 STRATEJİ GRUBU
+    if ek_df is not None and not ek_df.empty:
+        for _, r in ek_df.iterrows():
+            st_list = [x.strip() for x in str(r["STRATEJILER"]).split("+") if x.strip()]
+            ekle(str(r["SEMBOL"]), "EK 4", st_list, float(r["FIYAT"]), str(r["MUM ZAMANI"]))
+
+    sonuc = []
+    for item in birlesik.values():
+        item["GRUP_STR"] = _gs_gruplari_birlestir("", item["GRUPLAR"])
+        sonuc.append(item)
+
+    # Önce çoklu grupta çıkanlar, sonra ANA -> DÜŞEN -> TD -> EK 4
+    def sira_anahtari(x):
+        coklu = 0 if len(x["GRUPLAR"]) >= 2 else 1
+        ilk_grup = min(GRUP_SIRASI.index(g) if g in GRUP_SIRASI else 9 for g in x["GRUPLAR"])
+        return (coklu, ilk_grup, x["SEMBOL"])
+
+    return sorted(sonuc, key=sira_anahtari)
+
+
+def _gs_tum_sinyaller_tasarla(sh, ws):
+    sid = ws.id
+    ws.freeze(rows=1)
+    _gs_kurallari_temizle(sh, sid)
+    ince = {"style": "SOLID", "width": 1, "color": _gs_renk(226, 232, 240)}
+    max_r = max(ws.row_count, 500)
+    istekler = [
+        {"updateDimensionProperties": {"range": {"sheetId": sid, "dimension": "ROWS", "startIndex": 0, "endIndex": 1}, "properties": {"pixelSize": 38}, "fields": "pixelSize"}},
+        {"updateDimensionProperties": {"range": {"sheetId": sid, "dimension": "ROWS", "startIndex": 1, "endIndex": max_r}, "properties": {"pixelSize": 28}, "fields": "pixelSize"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": max_r, "startColumnIndex": 0, "endColumnIndex": 11}, "cell": {"userEnteredFormat": {"verticalAlignment": "MIDDLE", "textFormat": {"fontFamily": "Inter", "fontSize": 10, "foregroundColor": _gs_renk(30, 41, 59)}}}, "fields": "userEnteredFormat(verticalAlignment,textFormat)"}},
+        {"updateBorders": {"range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": max_r, "startColumnIndex": 0, "endColumnIndex": 11}, "top": ince, "bottom": ince, "left": ince, "right": ince, "innerHorizontal": ince, "innerVertical": ince}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 11}, "cell": {"userEnteredFormat": {"backgroundColor": _gs_renk(15, 23, 42), "horizontalAlignment": "CENTER", "textFormat": {"foregroundColor": _gs_renk(248, 250, 252), "bold": True, "fontSize": 10}}}, "fields": "userEnteredFormat(backgroundColor,horizontalAlignment,textFormat)"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 0, "endColumnIndex": 1}, "cell": {"userEnteredFormat": {"horizontalAlignment": "CENTER", "textFormat": {"foregroundColor": _gs_renk(100, 116, 139), "fontSize": 9}}}, "fields": "userEnteredFormat(horizontalAlignment,textFormat)"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 1, "endColumnIndex": 2}, "cell": {"userEnteredFormat": {"horizontalAlignment": "CENTER", "textFormat": {"bold": True, "foregroundColor": _gs_renk(14, 116, 144), "fontSize": 10}}}, "fields": "userEnteredFormat(horizontalAlignment,textFormat)"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 2, "endColumnIndex": 3}, "cell": {"userEnteredFormat": {"horizontalAlignment": "CENTER", "textFormat": {"bold": True, "fontSize": 9}}}, "fields": "userEnteredFormat(horizontalAlignment,textFormat)"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 8, "endColumnIndex": 10}, "cell": {"userEnteredFormat": {"horizontalAlignment": "CENTER"}}, "fields": "userEnteredFormat.horizontalAlignment"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 4, "endColumnIndex": 6}, "cell": {"userEnteredFormat": {"horizontalAlignment": "RIGHT", "numberFormat": {"type": "NUMBER", "pattern": '#,##0.00" ₺"'}}}, "fields": "userEnteredFormat(horizontalAlignment,numberFormat)"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 5, "endColumnIndex": 6}, "cell": {"userEnteredFormat": {"textFormat": {"bold": True, "foregroundColor": _gs_renk(15, 23, 42)}}}, "fields": "userEnteredFormat.textFormat"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 6, "endColumnIndex": 8}, "cell": {"userEnteredFormat": {"horizontalAlignment": "CENTER", "numberFormat": {"type": "PERCENT", "pattern": "+0.00%;-0.00%;0.00%"}}}, "fields": "userEnteredFormat(horizontalAlignment,numberFormat)"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 8, "endColumnIndex": 9}, "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "0.0"}}}, "fields": "userEnteredFormat.numberFormat"}},
+        {"addBanding": {"bandedRange": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 0, "endColumnIndex": 11}, "rowProperties": {"firstBandColor": _gs_renk(255, 255, 255), "secondBandColor": _gs_renk(248, 250, 252)}}}},
+        # Fark % yeşil/kırmızı
+        {"addConditionalFormatRule": {"rule": {"ranges": [{"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 6, "endColumnIndex": 7}], "booleanRule": {"condition": {"type": "NUMBER_GREATER", "values": [{"userEnteredValue": "0"}]}, "format": {"backgroundColor": _gs_renk(209, 250, 229), "textFormat": {"foregroundColor": _gs_renk(6, 95, 70), "bold": True}}}}, "index": 0}},
+        {"addConditionalFormatRule": {"rule": {"ranges": [{"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 6, "endColumnIndex": 7}], "booleanRule": {"condition": {"type": "NUMBER_LESS", "values": [{"userEnteredValue": "0"}]}, "format": {"backgroundColor": _gs_renk(254, 226, 226), "textFormat": {"foregroundColor": _gs_renk(153, 27, 27), "bold": True}}}}, "index": 1}},
+        # Günlük % yeşil/kırmızı yazı
+        {"addConditionalFormatRule": {"rule": {"ranges": [{"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 7, "endColumnIndex": 8}], "booleanRule": {"condition": {"type": "NUMBER_GREATER", "values": [{"userEnteredValue": "0"}]}, "format": {"textFormat": {"foregroundColor": _gs_renk(5, 150, 105), "bold": True}}}}, "index": 2}},
+        {"addConditionalFormatRule": {"rule": {"ranges": [{"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 7, "endColumnIndex": 8}], "booleanRule": {"condition": {"type": "NUMBER_LESS", "values": [{"userEnteredValue": "0"}]}, "format": {"textFormat": {"foregroundColor": _gs_renk(220, 38, 38), "bold": True}}}}, "index": 3}},
+        # GRUP rozet renkleri: Çoklu (+) Altın, ANA Mavi, DÜŞEN Turuncu, TD Zümrüt, EK 4 Mor
+        {"addConditionalFormatRule": {"rule": {"ranges": [{"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 2, "endColumnIndex": 3}], "booleanRule": {"condition": {"type": "TEXT_CONTAINS", "values": [{"userEnteredValue": "+"}]}, "format": {"backgroundColor": _gs_renk(254, 243, 199), "textFormat": {"foregroundColor": _gs_renk(146, 64, 14), "bold": True}}}}, "index": 4}},
+        {"addConditionalFormatRule": {"rule": {"ranges": [{"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 2, "endColumnIndex": 3}], "booleanRule": {"condition": {"type": "TEXT_EQ", "values": [{"userEnteredValue": "ANA"}]}, "format": {"backgroundColor": _gs_renk(224, 242, 254), "textFormat": {"foregroundColor": _gs_renk(7, 89, 133), "bold": True}}}}, "index": 5}},
+        {"addConditionalFormatRule": {"rule": {"ranges": [{"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 2, "endColumnIndex": 3}], "booleanRule": {"condition": {"type": "TEXT_EQ", "values": [{"userEnteredValue": "DÜŞEN"}]}, "format": {"backgroundColor": _gs_renk(255, 237, 213), "textFormat": {"foregroundColor": _gs_renk(154, 52, 18), "bold": True}}}}, "index": 6}},
+        {"addConditionalFormatRule": {"rule": {"ranges": [{"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 2, "endColumnIndex": 3}], "booleanRule": {"condition": {"type": "TEXT_EQ", "values": [{"userEnteredValue": "TD"}]}, "format": {"backgroundColor": _gs_renk(204, 251, 241), "textFormat": {"foregroundColor": _gs_renk(17, 94, 89), "bold": True}}}}, "index": 7}},
+        {"addConditionalFormatRule": {"rule": {"ranges": [{"sheetId": sid, "startRowIndex": 1, "endRowIndex": max_r, "startColumnIndex": 2, "endColumnIndex": 3}], "booleanRule": {"condition": {"type": "TEXT_EQ", "values": [{"userEnteredValue": "EK 4"}]}, "format": {"backgroundColor": _gs_renk(237, 233, 254), "textFormat": {"foregroundColor": _gs_renk(91, 33, 182), "bold": True}}}}, "index": 8}},
+        {"setBasicFilter": {"filter": {"range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": max_r, "startColumnIndex": 0, "endColumnIndex": 11}}}},
+    ]
+    istekler += _gs_genislikler(sid, [145, 90, 120, 290, 125, 145, 115, 105, 80, 115, 200])
+    sh.batch_update({"requests": istekler})
+
+
+def _gs_ozet_karne_hazirla(sh, sep: str):
+    import gspread
+    try:
+        ws = sh.worksheet("OZET_KARNE")
+    except gspread.WorksheetNotFound:
+        ws = sh.add_worksheet(title="OZET_KARNE", rows=40, cols=8)
+
+    # (Etiket, Kolon: C=GRUP veya D=STRATEJI, Arama Anahtari)
+    kalemler = [
+        ("GRUP: ANA (Dip + EMA Sıkışma)", "C", "ANA"),
+        ("GRUP: DÜŞEN KIRILIMI", "C", "DÜŞEN"),
+        ("GRUP: TD SEQUENTIAL", "C", "TD"),
+        ("GRUP: EK 4 STRATEJİ", "C", "EK 4"),
+        ("GRUP: ÇOKLU ONAY (2+ Grup)", "C", "+"),
+        ("ÇİFTE ONAY (Dip + EMA)", "D", "ÇİFTE ONAY"),
+        ("DİP TARAMA", "D", "DİP TARAMA"),
+        ("EMA SIKIŞMA", "D", "EMA SIKIŞMA"),
+        ("DÜŞEN (1S)", "D", "DÜŞEN (1S)"),
+        ("DÜŞEN (4S)", "D", "DÜŞEN (4S)"),
+        ("DÜŞEN (GÜNLÜK)", "D", "DÜŞEN (GÜNLÜK)"),
+        ("DÜŞEN (HAFTALIK)", "D", "DÜŞEN (HAFTALIK)"),
+        ("TD 9-13-9 İDEAL AL", "D", "TD 9-13-9"),
+        ("TD T-AL", "D", "TD T-AL"),
+        ("TREND PULLBACK", "D", "TREND PULLBACK"),
+        ("TTM SQUEEZE", "D", "TTM SQUEEZE"),
+        ("LİDER HİSSE (RS)", "D", "LİDER HİSSE (RS)"),
+        ("AKILLI DİP", "D", "AKILLI DİP"),
+    ]
+
+    veriler = [[
+        "GRUP / STRATEJİ", "HİSSE SAYISI", "ARTIDA", "EKSİDE",
+        "KAZANMA ORANI", "ORT. FARK %", "EN İYİ %", "EN KÖTÜ %",
+    ]]
+
+    for idx, (etiket, col, key) in enumerate(kalemler, start=2):
+        kriter = f'"*{key}*"'
+        rng = f"TUM_SINYALLER!${col}$2:${col}$1500"
+        frk = "TUM_SINYALLER!$G$2:$G$1500"
+        sayisal = f'COUNTIFS({rng}{sep}{kriter}{sep}{frk}{sep}">-999")'
+        veriler.append([
+            etiket,
+            f"=COUNTIF({rng}{sep}{kriter})",
+            f'=COUNTIFS({rng}{sep}{kriter}{sep}{frk}{sep}">0")',
+            f'=COUNTIFS({rng}{sep}{kriter}{sep}{frk}{sep}"<0")',
+            f'=IF((C{idx}+D{idx})>0{sep}C{idx}/(C{idx}+D{idx}){sep}"")',
+            f'=IF({sayisal}>0{sep}IFERROR(AVERAGEIFS({frk}{sep}{rng}{sep}{kriter}{sep}{frk}{sep}">-999"){sep}""){sep}"")',
+            f'=IF({sayisal}>0{sep}IFERROR(MAXIFS({frk}{sep}{rng}{sep}{kriter}{sep}{frk}{sep}">-999"){sep}""){sep}"")',
+            f'=IF({sayisal}>0{sep}IFERROR(MINIFS({frk}{sep}{rng}{sep}{kriter}{sep}{frk}{sep}">-999"){sep}""){sep}"")',
+        ])
+
+    t_row = len(veriler) + 1
+    veriler.append([
+        "GENEL TOPLAM (TÜM HİSSELER)",
+        "=COUNTA(TUM_SINYALLER!B2:B1500)",
+        f'=COUNTIF(TUM_SINYALLER!G2:G1500{sep}">0")',
+        f'=COUNTIF(TUM_SINYALLER!G2:G1500{sep}"<0")',
+        f'=IF((C{t_row}+D{t_row})>0{sep}C{t_row}/(C{t_row}+D{t_row}){sep}"")',
+        f'=IF(COUNT(TUM_SINYALLER!G2:G1500)>0{sep}AVERAGE(TUM_SINYALLER!G2:G1500){sep}"")',
+        f'=IF(COUNT(TUM_SINYALLER!G2:G1500)>0{sep}MAX(TUM_SINYALLER!G2:G1500){sep}"")',
+        f'=IF(COUNT(TUM_SINYALLER!G2:G1500)>0{sep}MIN(TUM_SINYALLER!G2:G1500){sep}"")',
+    ])
+
+    ws.clear()
+    _gs_guvenli_guncelle(ws, f"A1:H{t_row}", veriler)
+
+    sid = ws.id
+    ws.freeze(rows=1)
+    _gs_kurallari_temizle(sh, sid)
+    ince = {"style": "SOLID", "width": 1, "color": _gs_renk(226, 232, 240)}
+    koyu = {"style": "SOLID_MEDIUM", "width": 2, "color": _gs_renk(15, 23, 42)}
+
+    istekler = [
+        {"updateDimensionProperties": {"range": {"sheetId": sid, "dimension": "ROWS", "startIndex": 0, "endIndex": 1}, "properties": {"pixelSize": 38}, "fields": "pixelSize"}},
+        {"updateDimensionProperties": {"range": {"sheetId": sid, "dimension": "ROWS", "startIndex": 1, "endIndex": t_row}, "properties": {"pixelSize": 28}, "fields": "pixelSize"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": t_row, "startColumnIndex": 0, "endColumnIndex": 8}, "cell": {"userEnteredFormat": {"verticalAlignment": "MIDDLE", "horizontalAlignment": "CENTER", "textFormat": {"fontFamily": "Inter", "fontSize": 10}}}, "fields": "userEnteredFormat(verticalAlignment,horizontalAlignment,textFormat)"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": t_row, "startColumnIndex": 0, "endColumnIndex": 1}, "cell": {"userEnteredFormat": {"horizontalAlignment": "LEFT", "textFormat": {"bold": True, "foregroundColor": _gs_renk(15, 23, 42)}}}, "fields": "userEnteredFormat(horizontalAlignment,textFormat)"}},
+        {"updateBorders": {"range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": t_row, "startColumnIndex": 0, "endColumnIndex": 8}, "top": ince, "bottom": ince, "left": ince, "right": ince, "innerHorizontal": ince, "innerVertical": ince}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 8}, "cell": {"userEnteredFormat": {"backgroundColor": _gs_renk(15, 23, 42), "textFormat": {"foregroundColor": _gs_renk(248, 250, 252), "bold": True}}}, "fields": "userEnteredFormat(backgroundColor,textFormat)"}},
+        # İlk 5 grup satırını hafif mavi-gri ayır
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": 6, "startColumnIndex": 0, "endColumnIndex": 8}, "cell": {"userEnteredFormat": {"backgroundColor": _gs_renk(240, 249, 255)}}, "fields": "userEnteredFormat.backgroundColor"}},
+        {"updateBorders": {"range": {"sheetId": sid, "startRowIndex": 5, "endRowIndex": 6, "startColumnIndex": 0, "endColumnIndex": 8}, "bottom": koyu}},
+        # Genel Toplam vurgusu
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": t_row - 1, "endRowIndex": t_row, "startColumnIndex": 0, "endColumnIndex": 8}, "cell": {"userEnteredFormat": {"backgroundColor": _gs_renk(241, 245, 249), "textFormat": {"bold": True}}}, "fields": "userEnteredFormat(backgroundColor,textFormat)"}},
+        {"updateBorders": {"range": {"sheetId": sid, "startRowIndex": t_row - 1, "endRowIndex": t_row, "startColumnIndex": 0, "endColumnIndex": 8}, "top": koyu}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": t_row, "startColumnIndex": 4, "endColumnIndex": 5}, "cell": {"userEnteredFormat": {"numberFormat": {"type": "PERCENT", "pattern": "0.0%"}}}, "fields": "userEnteredFormat.numberFormat"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": t_row, "startColumnIndex": 5, "endColumnIndex": 8}, "cell": {"userEnteredFormat": {"numberFormat": {"type": "PERCENT", "pattern": "+0.00%;-0.00%;0.00%"}}}, "fields": "userEnteredFormat.numberFormat"}},
+        {"addConditionalFormatRule": {"rule": {"ranges": [{"sheetId": sid, "startRowIndex": 1, "endRowIndex": t_row, "startColumnIndex": 5, "endColumnIndex": 6}], "booleanRule": {"condition": {"type": "NUMBER_GREATER", "values": [{"userEnteredValue": "0"}]}, "format": {"backgroundColor": _gs_renk(209, 250, 229), "textFormat": {"foregroundColor": _gs_renk(6, 95, 70), "bold": True}}}}, "index": 0}},
+        {"addConditionalFormatRule": {"rule": {"ranges": [{"sheetId": sid, "startRowIndex": 1, "endRowIndex": t_row, "startColumnIndex": 5, "endColumnIndex": 6}], "booleanRule": {"condition": {"type": "NUMBER_LESS", "values": [{"userEnteredValue": "0"}]}, "format": {"backgroundColor": _gs_renk(254, 226, 226), "textFormat": {"foregroundColor": _gs_renk(153, 27, 27), "bold": True}}}}, "index": 1}},
+    ]
+    istekler += _gs_genislikler(sid, [260, 115, 95, 95, 130, 120, 110, 110])
+    sh.batch_update({"requests": istekler})
+
+
+def google_sheets_aktar(ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time):
+    creds_raw = os.environ.get("GOOGLE_CREDENTIALS_JSON", "").strip()
+    if not creds_raw:
+        print("[GSHEET] GOOGLE_CREDENTIALS_JSON secret tanimli degil, Google E-Tablo aktarimi atlandi.")
+        return
+
+    try:
+        import gspread
+        from google.oauth2.service_account import Credentials
+
+        info = json.loads(creds_raw)
+        scopes = [
+            "https://www.googleapis.com/auth/spreadsheets",
+            "https://www.googleapis.com/auth/drive",
+        ]
+        creds = Credentials.from_service_account_info(info, scopes=scopes)
+        gc = gspread.authorize(creds)
+
+        sheet_id_raw = os.environ.get("GOOGLE_SHEET_ID", "").strip()
+        if sheet_id_raw:
+            m = re.search(r"/d/([a-zA-Z0-9-_]+)", sheet_id_raw)
+            sheet_id = m.group(1) if m else sheet_id_raw
+            sh = gc.open_by_key(sheet_id)
+        else:
+            sh = gc.open(GSHEET_TABLO_ADI)
+
+        sep = _gs_ayirac_bul(sh)
+
+        try:
+            ws_tum = sh.worksheet("TUM_SINYALLER")
+        except gspread.WorksheetNotFound:
+            ws_tum = sh.add_worksheet(title="TUM_SINYALLER", rows=1000, cols=len(GSHEET_BASLIKLAR))
+
+        _gs_guvenli_guncelle(ws_tum, "A1:K1", [GSHEET_BASLIKLAR])
+
+        mevcut_satirlar = ws_tum.get_all_values()
+        mevcut_harita = {}
+        mevcut_anahtarlar = set()
+        onar_fh = []
+        onar_j = []
+        son_dolu = 1
+
+        for idx, row in enumerate(mevcut_satirlar[1:], start=2):
+            if len(row) >= 2 and row[1].strip():
+                son_dolu = idx
+                sem = row[1].strip().upper()
+                mevcut_harita[sem] = {
+                    "satir": idx,
+                    "grup": row[2].strip() if len(row) > 2 else "",
+                    "strateji": row[3].strip() if len(row) > 3 else "",
+                }
+                mevcut_anahtarlar.add((row[0].strip(), sem))
+                fg, ff, fgn, fl = _gs_satir_formulleri(idx, sep)
+                onar_fh.append([fg, ff, fgn])
+                onar_j.append([fl])
+            else:
+                onar_fh.append(["", "", ""])
+                onar_j.append([""])
+
+        if son_dolu >= 2:
+            _gs_guvenli_guncelle(ws_tum, f"F2:H{son_dolu}", onar_fh[: son_dolu - 1])
+            _gs_guvenli_guncelle(ws_tum, f"J2:J{son_dolu}", onar_j[: son_dolu - 1])
+
+        adaylar = _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time)
+
+        baslangic = son_dolu + 1
+        yeni_satirlar = []
+        guncelle_cd = []
+        satir_no = baslangic
+
+        for item in adaylar:
+            s = item["SEMBOL"]
+            mum = item["MUM"]
+
+            if AYNI_HISSE_TEKRAR_EKLEME and s in mevcut_harita:
+                eski = mevcut_harita[s]
+                yeni_grup = _gs_gruplari_birlestir(eski["grup"], item["GRUPLAR"])
+                yeni_st = _gs_strateji_birlestir(eski["strateji"], item["STRATEJILER"])
+                if yeni_grup != eski["grup"] or yeni_st != eski["strateji"]:
+                    r_no = eski["satir"]
+                    guncelle_cd.append({"range": f"C{r_no}:D{r_no}", "values": [[yeni_grup, yeni_st]]})
+                    eski["grup"] = yeni_grup
+                    eski["strateji"] = yeni_st
+                continue
+
+            if (mum, s) in mevcut_anahtarlar:
+                continue
+
+            fg, ff, fgn, fl = _gs_satir_formulleri(satir_no, sep)
+            yeni_satirlar.append([
+                mum,
+                s,
+                item["GRUP_STR"],
+                " + ".join(item["STRATEJILER"]),
+                round(item["FIYAT"], 2),
+                fg,
+                ff,
+                fgn,
+                item["RSI"],
+                fl,
+                "",
+            ])
+            mevcut_harita[s] = {"satir": satir_no, "grup": item["GRUP_STR"], "strateji": " + ".join(item["STRATEJILER"])}
+            mevcut_anahtarlar.add((mum, s))
+            satir_no += 1
+
+        if guncelle_cd:
+            ws_tum.batch_update(guncelle_cd, value_input_option="USER_ENTERED")
+
+        if yeni_satirlar:
+            bitis = baslangic + len(yeni_satirlar) - 1
+            if bitis > ws_tum.row_count:
+                ws_tum.add_rows(bitis - ws_tum.row_count + 200)
+            _gs_guvenli_guncelle(ws_tum, f"A{baslangic}:K{bitis}", yeni_satirlar)
+
+        _gs_tum_sinyaller_tasarla(sh, ws_tum)
+        _gs_ozet_karne_hazirla(sh, sep)
+        print(f"[GSHEET] Basarili! Yeni: +{len(yeni_satirlar)} | Yukseltilen: {len(guncelle_cd)} | Ayirac: '{sep}'")
+    except Exception as e:
+        print(f"[GSHEET] Aktarim hatasi (web paneli etkilenmedi): {e}")
 
 
 if __name__ == "__main__":

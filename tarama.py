@@ -71,7 +71,9 @@ EMA_1BAR_MAKS_UZAK_YUZDE = 3.50
 EMA_1BAR_RSI_ALT = 50.0
 EMA_1BAR_RSI_UST = 70.0
 
-# --- EK 4 STRATEJİ (4S) ---
+# --- KARMA TARAMA (4S) & GLOBAL FILTRELER ---
+MAKS_AYLIK_GETIRI_YUZDE = 30.0   # Son 1 ayda (21 islem gunu) %30+ yukselenler HICBIR taramada cikmaz
+KARMA_MIN_4H_HACIM_TL = 3_000_000  # Karma Tarama icin min 4 saatlik hacim (3M TL)
 PB_MAKS_EMA21_UZAK_YUZDE = 3.0
 SQZ_MIN_HACIM_ORANI = 1.30
 RS_DIRENC_PERIYOT = 20
@@ -496,8 +498,16 @@ def ema_dizilim_etiketi(row: pd.Series) -> str:
 
 
 # =====================================================================
-# 6) EK 4 STRATEJİ (4S)
+# 6) KARMA TARAMA — İYİLEŞTİRİLMİŞ 4 STRATEJİ (4S)
 # =====================================================================
+
+def _mum_kapanis_gucu(row) -> float:
+    """Kapanisin mum araligi icindeki konumu (0=en dipte, 1=en tepede)."""
+    hi, lo, c = float(row["High"]), float(row["Low"]), float(row["Close"])
+    if not all(np.isfinite(v) for v in [hi, lo, c]) or hi <= lo:
+        return 0.5
+    return (c - lo) / (hi - lo)
+
 
 def motor_trend_pullback(df: pd.DataFrame) -> Optional[dict]:
     if len(df) < 60:
@@ -509,36 +519,41 @@ def motor_trend_pullback(df: pd.DataFrame) -> Optional[dict]:
         float(row["EMA21"]), float(row["EMA34"]), float(row["EMA55"]),
         e55_eski, float(prev["EMA21"]), float(prev["Close"]),
         float(row["RSI14"]), float(prev["RSI14"]),
+        float(row["Volume"]), float(row["VolSMA"]),
     ]
-    if not all(np.isfinite(v) for v in vals) or min(vals[1], vals[3], vals[4], vals[5]) <= 0:
+    if not all(np.isfinite(v) for v in vals) or min(vals[1], vals[3], vals[4], vals[5], vals[12]) <= 0:
         return None
-    op, c, lo, e21, e34, e55, _, pe21, pc, rsi, prsi = vals
+    op, c, lo, e21, e34, e55, _, pe21, pc, rsi, prsi, vol, vsma = vals
 
     trend_ok = (e21 > e55) and (e55 > e55_eski) and (c > e55)
     son3_low = float(df["Low"].iloc[-3:].min())
     destek_temas = (son3_low <= e21 * 1.015) and (son3_low >= e55 * 0.99)
     tepki_ok = (c > op) and (c > e21) and ((pc <= pe21 * 1.015) or (lo <= e21 * 1.01))
+    kapanis_gucu_ok = _mum_kapanis_gucu(row) >= 0.55
+    hacim_ok = (vol / vsma) >= 0.80
     uzak = (c - e21) / e21 * 100.0
-    if trend_ok and destek_temas and tepki_ok and (0.0 < uzak <= PB_MAKS_EMA21_UZAK_YUZDE) and (45.0 <= rsi <= 65.0) and (rsi > prsi):
-        return {"seviye": f"EMA21: {e21:.2f}", "not": f"Trend desteği tepkisi · +%{uzak:.1f}"}
+    if trend_ok and destek_temas and tepki_ok and kapanis_gucu_ok and hacim_ok and (0.0 < uzak <= PB_MAKS_EMA21_UZAK_YUZDE) and (45.0 <= rsi <= 65.0) and (rsi > prsi):
+        return {"seviye": f"EMA21: {e21:.2f}", "not": f"Güçlü destek tepkisi · +%{uzak:.1f}"}
     return None
 
 
 def motor_ttm_squeeze(df: pd.DataFrame) -> Optional[dict]:
-    if len(df) < 30:
+    if len(df) < 60:
         return None
     row, prev = df.iloc[-1], df.iloc[-2]
     vals = [
         float(row["Open"]), float(row["Close"]), float(row["SMA20"]), float(row["BB_UST"]),
         float(row["SQZ_MOM"]), float(prev["SQZ_MOM"]), float(row["Volume"]), float(row["VolSMA"]),
+        float(row["EMA21"]), float(row["EMA55"]), float(row["RSI14"]),
     ]
-    if not all(np.isfinite(v) for v in vals) or min(vals[2], vals[3], vals[7]) <= 0:
+    if not all(np.isfinite(v) for v in vals) or min(vals[2], vals[3], vals[7], vals[8], vals[9]) <= 0:
         return None
-    op, c, sma20, bb_ust, mom, pmom, vol, vsma = vals
+    op, c, sma20, bb_ust, mom, pmom, vol, vsma, e21, e55, rsi = vals
 
     sqz_n = int(df["SQZ_ON"].iloc[-5:].sum())
     hx = vol / vsma
-    if sqz_n >= 2 and (mom > 0 and mom > pmom) and (c > op and c > sma20 and c >= (sma20 + bb_ust) / 2.0 and c <= bb_ust * 1.03) and hx >= SQZ_MIN_HACIM_ORANI:
+    yapi_ok = (c > e21) and (e21 >= e55 * 0.98) and (50.0 <= rsi <= 68.0) and (_mum_kapanis_gucu(row) >= 0.60)
+    if sqz_n >= 2 and yapi_ok and (mom > 0 and mom > pmom) and (c > op and c > sma20 and c >= (sma20 + bb_ust) / 2.0 and c <= bb_ust * 1.03) and hx >= SQZ_MIN_HACIM_ORANI:
         durum = "FIRE" if not bool(row["SQZ_ON"]) else "SIKIŞIK ATAK"
         return {"seviye": f"BB Üst: {bb_ust:.2f}", "not": f"Squeeze {sqz_n}B ({durum}) · {hx:.1f}x hacim"}
     return None
@@ -553,16 +568,17 @@ def motor_lider_rs(df: pd.DataFrame, xu100_getiri_20: float) -> Optional[dict]:
     vals = [
         float(row["Open"]), float(row["Close"]), float(prev["Close"]),
         float(row["EMA21"]), float(row["EMA55"]), float(row["Volume"]), float(row["VolSMA"]),
-        c_20_once, prev_hh,
+        float(row["RSI14"]), c_20_once, prev_hh,
     ]
     if not all(np.isfinite(v) for v in vals) or min(vals[1], vals[3], vals[4], vals[6], c_20_once, prev_hh) <= 0:
         return None
-    op, c, pc, e21, e55, vol, vsma, _, _ = vals
+    op, c, pc, e21, e55, vol, vsma, rsi, _, _ = vals
 
     rs_fark = ((c / c_20_once - 1.0) * 100.0) - xu100_getiri_20
     uzak = (c - prev_hh) / prev_hh * 100.0
     hx = vol / vsma
-    if (c > prev_hh and pc <= prev_hh and 0.0 < uzak <= 4.0) and (c > op and c > e21 > e55) and hx >= RS_MIN_HACIM_ORANI and rs_fark >= RS_MIN_XU100_FARK:
+    kalite_ok = (rsi <= 72.0) and (_mum_kapanis_gucu(row) >= 0.60)
+    if kalite_ok and (c > prev_hh and pc <= prev_hh and 0.0 < uzak <= 4.0) and (c > op and c > e21 > e55) and hx >= RS_MIN_HACIM_ORANI and rs_fark >= RS_MIN_XU100_FARK:
         return {"seviye": f"Direnç: {prev_hh:.2f}", "not": f"{RS_DIRENC_PERIYOT}B Zirve +%{uzak:.1f} · XU100 +{rs_fark:.1f}%"}
     return None
 
@@ -586,14 +602,18 @@ def motor_akilli_dip_uyumsuzluk(df: pd.DataFrame) -> Optional[dict]:
     row, prev = df.iloc[-1], df.iloc[-2]
     vals = [
         l1, l2, r1, r2, float(row["Open"]), float(row["Close"]), float(prev["Close"]),
-        float(prev["High"]), float(row["EMA9"]), float(prev["EMA9"]), float(row["RSI14"]), float(prev["RSI14"]),
+        float(prev["High"]), float(row["EMA9"]), float(prev["EMA9"]),
+        float(row["RSI14"]), float(prev["RSI14"]), float(row["Volume"]), float(row["VolSMA"]),
     ]
-    if not all(np.isfinite(v) for v in vals) or min(l1, l2, vals[5], vals[8]) <= 0:
+    if not all(np.isfinite(v) for v in vals) or min(l1, l2, vals[5], vals[8], vals[13]) <= 0:
         return None
-    _, _, _, _, op, c, pc, ph, e9, pe9, rsi, prsi = vals
+    _, _, _, _, op, c, pc, ph, e9, pe9, rsi, prsi, vol, vsma = vals
 
-    if (l2 < l1 * 0.995) and (r2 >= r1 + DIV_MIN_RSI_ARTIS) and (r1 <= 42.0) and (c > op) and ((c > e9 and pc <= pe9) or (c > ph)) and (rsi > prsi) and (rsi <= 58.0):
-        return {"seviye": f"Dip2: {l2:.2f}", "not": f"RSI Dip {r1:.0f}→{r2:.0f} · EMA9/Yapı dönüşü"}
+    uyum_ok = (l2 < l1 * 0.995) and (r2 >= r1 + DIV_MIN_RSI_ARTIS) and (r1 <= 42.0)
+    tetik_ok = (c > op) and ((c > e9 and pc <= pe9) or (c > ph)) and (rsi >= prsi + 1.5) and (rsi <= 58.0)
+    kalite_ok = (_mum_kapanis_gucu(row) >= 0.55) and ((vol / vsma) >= 1.0)
+    if uyum_ok and tetik_ok and kalite_ok:
+        return {"seviye": f"Dip2: {l2:.2f}", "not": f"RSI Dip {r1:.0f}→{r2:.0f} · Hacimli dönüş"}
     return None
 
 
@@ -890,6 +910,7 @@ def main():
     td_ok_1d = 0
     td_ok_4s = 0
     tamamlanan_gun = 0
+    elenen_aylik_30 = 0
 
     min_bar_4h = max(max(EMA_PERIYOTLARI), ANA_FIBO_PERIYOT, 35) + 15
 
@@ -900,6 +921,14 @@ def main():
         df_1d, eklendi = eksik_gunu_tamamla(data_1d_map.get(tkr), df_1h_clean)
         if eklendi:
             tamamlanan_gun += 1
+
+        # --- GLOBAL FİLTRE: SON 1 AYDA (21 İŞLEM GÜNÜ) %30+ YÜKSELENLERİ ELE ---
+        if df_1d is not None and len(df_1d) >= 22:
+            c_son = float(df_1d["Close"].iloc[-1])
+            c_1ay = float(df_1d["Close"].iloc[-22])
+            if c_1ay > 0 and ((c_son / c_1ay - 1.0) * 100.0) > MAKS_AYLIK_GETIRI_YUZDE:
+                elenen_aylik_30 += 1
+                continue
 
         # --- PANEL 1 & 4: DİP TARAMA, EMA SIKIŞMA VE EK 4 STRATEJİ (4S) ---
         if df_4h is not None and len(df_4h) >= min_bar_4h:
@@ -961,10 +990,14 @@ def main():
                         "HACIM ORANI": hacim_orani, "4H HACIM (M TL)": hacim_tl_m,
                     })
 
-                pb_res = motor_trend_pullback(df_ind)
-                sqz_res = motor_ttm_squeeze(df_ind)
-                rs_res = motor_lider_rs(df_ind, xu100_20b)
-                div_res = motor_akilli_dip_uyumsuzluk(df_ind)
+                karma_hacim_ok = np.isfinite(fiyat * vol_now) and (fiyat * vol_now) >= KARMA_MIN_4H_HACIM_TL
+                if karma_hacim_ok:
+                    pb_res = motor_trend_pullback(df_ind)
+                    sqz_res = motor_ttm_squeeze(df_ind)
+                    rs_res = motor_lider_rs(df_ind, xu100_20b)
+                    div_res = motor_akilli_dip_uyumsuzluk(df_ind)
+                else:
+                    pb_res = sqz_res = rs_res = div_res = None
 
                 bulunanlar = []
                 if pb_res:
@@ -1055,6 +1088,7 @@ def main():
         td_sonuclar=td_sonuclar, ortak_list=ortak_list,
         td_ok_1d=td_ok_1d, td_ok_4s=td_ok_4s,
         tamamlanan_gun=tamamlanan_gun, toplam_hisse=len(bist_hisseler),
+        elenen_aylik_30=elenen_aylik_30,
         tr_time=tr_time, gecen_sure=gecen_sure, xu100_20b=xu100_20b,
         xu100_fiyat=xu100_fiyat, xu100_gunluk=xu100_gunluk,
         seans_acik=seans_acik, yedek_mi=yedek_mi,
@@ -1077,15 +1111,15 @@ def main():
     )
 
     print(
-        f"TAMAMLANDI ({gecen_sure:.1f} sn) | "
+        f"TAMAMLANDI ({gecen_sure:.1f} sn) | 1A >%{MAKS_AYLIK_GETIRI_YUZDE:g} Elenen: {elenen_aylik_30} | "
         f"Ana: {len(ana_df)} | Dusen Kirilim: {sum(len(v) for v in dk_results.values())} | "
-        f"TD: {len(td_sonuclar)} | Ek 4: {len(ek_df)}"
+        f"TD: {len(td_sonuclar)} | Karma: {len(ek_df)}"
     )
 
 
 def build_full_html(
     ana_df, ek_df, dk_results, dk_multi, td_sonuclar, ortak_list,
-    td_ok_1d, td_ok_4s, tamamlanan_gun, toplam_hisse,
+    td_ok_1d, td_ok_4s, tamamlanan_gun, toplam_hisse, elenen_aylik_30,
     tr_time, gecen_sure, xu100_20b, xu100_fiyat, xu100_gunluk,
     seans_acik, yedek_mi,
 ):
@@ -1096,7 +1130,7 @@ def build_full_html(
         "ANA": '<span class="badge b-dip">🚀 ANA</span>',
         "DÜŞEN": '<span class="badge b-sqz">📊 DÜŞEN</span>',
         "TD": '<span class="badge b-pb">🎯 TD</span>',
-        "EK 4": '<span class="badge b-ema">🧪 EK 4</span>',
+        "KARMA": '<span class="badge b-ema">🧪 KARMA</span>',
     }
     ortak_rows = ""
     if ortak_n > 0:
@@ -1300,7 +1334,7 @@ def build_full_html(
             <th class="num">RSI 14</th><th class="num">XU100 (20B)</th><th class="num">4H HACİM</th><th>DETAY</th>
           </tr></thead><tbody>{ek_rows}</tbody></table></div>"""
     else:
-        ek_tablo = '<div class="empty">🧪 Mevcut 4H mumda ek 4 stratejiden sinyal bulunamadı.</div>'
+        ek_tablo = '<div class="empty">🧪 Mevcut 4H mumda Karma Tarama kriterine uyan hisse bulunamadı.</div>'
 
     seans_rozet = '<span class="live-pill live-on">● SEANS AÇIK</span>' if seans_acik else '<span class="live-pill live-off">🌙 SEANS KAPALI</span>'
     uyari = '<div class="warn">⚠ TradingView listesi alınamadığı için 55 hisseli yedek liste tarandı.</div>' if yedek_mi else ""
@@ -1431,7 +1465,7 @@ def build_full_html(
         <a href="#dusen">📊 Düşen Kırılımı ({dk_toplam_hits})</a>
         <a href="#ana">🚀 Dip &amp; EMA ({ana_n})</a>
         <a href="#td">🎯 TD Sequential ({len(td_sonuclar)})</a>
-        <a href="#ek4">🧪 Ek 4 Strateji ({ek_n})</a>
+        <a href="#karma">🧪 Karma Tarama ({ek_n})</a>
         <a href="{GSHEET_WEB_URL}" target="_blank" rel="noopener noreferrer" style="border-color:rgba(16,185,129,.5);color:#34d399;">📗 Excel ↗</a>
       </div>
     </div>
@@ -1444,7 +1478,7 @@ def build_full_html(
     <section class="panel panel-gold" id="ortak">
       <div class="phdr">
         <div class="ptitle" style="color:#fcd34d;">⭐ ORTAK ÇIKANLAR (TÜM TARAMALARIN KESİŞİMİ)</div>
-        <div class="pmeta">En az 2 farklı tarama grubunda birden sinyal veren hisseler · 3+ Grup: <b>{ortak_3plus}</b> · Toplam Ortak: <b>{ortak_n}</b></div>
+        <div class="pmeta">En az 2 farklı tarama grubunda birden sinyal veren hisseler · 3+ Grup: <b>{ortak_3plus}</b> · 1A &gt;%{MAKS_AYLIK_GETIRI_YUZDE:g} Elenen: <b>{elenen_aylik_30}</b></div>
       </div>
       {ortak_tablo}
     </section>
@@ -1503,11 +1537,11 @@ def build_full_html(
       </div>
     </section>
 
-    <!-- 4) EK 4 STRATEJİ -->
-    <section class="panel" id="ek4">
+    <!-- 4) KARMA TARAMA -->
+    <section class="panel" id="karma">
       <div class="phdr">
-        <div class="ptitle">🧪 EK 4 STRATEJİ LABORATUVARI (4 SAAT)</div>
-        <div class="pmeta">Trend Pullback · TTM Squeeze · Lider Hisse (RS) · Akıllı Dip (RSI Uyumsuzluk)</div>
+        <div class="ptitle">🧪 KARMA TARAMA (4 SAAT)</div>
+        <div class="pmeta">Trend Pullback · TTM Squeeze · Lider Hisse (RS) · Akıllı Dip (Hacim + Kapanış Gücü + 1A ≤%30 Filtreli)</div>
       </div>
       <div class="kpis">
         <div class="kpi"><div class="kl">Toplam Aday</div><div class="kv">{ek_n}</div></div>
@@ -1587,7 +1621,7 @@ GSHEET_BASLIKLAR = [
     "NOTUM",
 ]
 
-GRUP_SIRASI = ["ANA", "DÜŞEN", "TD", "EK 4"]
+GRUP_SIRASI = ["ANA", "DÜŞEN", "TD", "KARMA"]
 
 
 def _gs_renk(r, g, b):
@@ -1629,10 +1663,10 @@ def _gs_gruplari_birlestir(eski: str, yeni_liste: list) -> str:
         g_t = g.strip().upper()
         if g_t:
             parcalar.add(g_t)
-    # Eski "EK" veya "EK 4" normalize
-    if "EK" in parcalar:
+    if "EK" in parcalar or "EK 4" in parcalar:
         parcalar.discard("EK")
-        parcalar.add("EK 4")
+        parcalar.discard("EK 4")
+        parcalar.add("KARMA")
     sirali = [g for g in GRUP_SIRASI if g in parcalar]
     diger = sorted(parcalar - set(sirali))
     return " + ".join(sirali + diger)
@@ -1717,11 +1751,11 @@ def _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_har
             st_etiketleri.append(f"TD T-AL ({per})")
         ekle(str(r["Hisse"]), "TD", st_etiketleri or [f"TD ({per})"], float(r["Son Fiyat"]), tr_time)
 
-    # 4) EK 4 STRATEJİ GRUBU
+    # 4) KARMA TARAMA GRUBU
     if ek_df is not None and not ek_df.empty:
         for _, r in ek_df.iterrows():
             st_list = [x.strip() for x in str(r["STRATEJILER"]).split("+") if x.strip()]
-            ekle(str(r["SEMBOL"]), "EK 4", st_list, float(r["FIYAT"]), str(r["MUM ZAMANI"]))
+            ekle(str(r["SEMBOL"]), "KARMA", st_list, float(r["FIYAT"]), str(r["MUM ZAMANI"]))
 
     sonuc = []
     for item in birlesik.values():
@@ -1756,7 +1790,7 @@ GSHEET_SEKMELER = [
     ("DUSEN_KIRILIMI", "📊 FATHERPRO · DÜŞEN KIRILIMI TAKİP LİSTESİ", (234, 88, 12)),
     ("DIP_VE_EMA",     "🚀 FATHERPRO · DİP TARAMA & EMA SIKIŞMA",     (2, 132, 199)),
     ("TD_SEQUENTIAL",  "🎯 FATHERPRO · TD SEQUENTIAL (9-13-9 & T-AL)", (5, 150, 105)),
-    ("EK_4_STRATEJI",  "🧪 FATHERPRO · EK 4 STRATEJİ LABORATUVARI",  (124, 58, 237)),
+    ("KARMA_TARAMA",   "🧪 FATHERPRO · KARMA TARAMA",                  (124, 58, 237)),
 ]
 
 
@@ -1925,7 +1959,7 @@ def _gs_ozet_karne_hazirla(sh, sep: str, tr_time: str):
         ("DUSEN_KIRILIMI", "📊 DÜŞEN KIRILIMI"),
         ("DIP_VE_EMA",     "🚀 DİP TARAMA & EMA SIKIŞMA"),
         ("TD_SEQUENTIAL",  "🎯 TD SEQUENTIAL"),
-        ("EK_4_STRATEJI",  "🧪 EK 4 STRATEJİ"),
+        ("KARMA_TARAMA",   "🧪 KARMA TARAMA"),
     ]
 
     for idx, (sekme, ad) in enumerate(gorunen_isimler, start=3):
@@ -2061,7 +2095,7 @@ def _gs_grup_kayitlarini_hazirla(ana_df, ek_df, dk_results, td_sonuclar, ortak_l
         "DUSEN_KIRILIMI": dusen_k,
         "DIP_VE_EMA": dip_k,
         "TD_SEQUENTIAL": td_k,
-        "EK_4_STRATEJI": ek_k,
+        "KARMA_TARAMA": ek_k,
     }
 
 
@@ -2093,8 +2127,18 @@ def google_sheets_aktar(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, rsi_
 
         sep = _gs_ayirac_bul(sh)
 
-        # Yeni 6 modern sekmeyi hazirla (yoksa olustur ve tasarla)
+        # Eski EK_4_STRATEJI sekmesi varsa KARMA_TARAMA olarak yeniden adlandir
         mevcut_adlar = {w.title for w in sh.worksheets()}
+        if "EK_4_STRATEJI" in mevcut_adlar and "KARMA_TARAMA" not in mevcut_adlar:
+            try:
+                ws_eski_ek = sh.worksheet("EK_4_STRATEJI")
+                ws_eski_ek.update_title("KARMA_TARAMA")
+                _gs_modern_sekme_tasarla(sh, ws_eski_ek, "🧪 FATHERPRO · KARMA TARAMA", (124, 58, 237), 5)
+                mevcut_adlar = {w.title for w in sh.worksheets()}
+            except Exception:
+                pass
+
+        # Yeni 6 modern sekmeyi hazirla (yoksa olustur ve tasarla)
         ilk_gecis_sifirlama = ("TUM_SINYALLER" in mevcut_adlar)
 
         ws_map = {}

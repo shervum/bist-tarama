@@ -2790,9 +2790,10 @@ def build_full_html(
         saat_h = f" <span class='sub-t' title='Tarama: {tarama_saat}'>{saat_kisa}</span>" if saat_kisa else ""
         f_canli = f15["fiyat"] if (f15 and f15.get("fiyat")) else tarama_fiyat
         fark_html = ""
-        if tarama_fiyat > 0 and abs(f_canli - tarama_fiyat) >= 0.01:
-            fk = (f_canli / tarama_fiyat - 1.0) * 100.0
-            fark_html = f' <span class="{"dist-pos" if fk>=0 else "dist-neg"}">({fk:+.1f}%)</span>'
+        if tarama_fiyat > 0:
+            fk = round((f_canli / tarama_fiyat - 1.0) * 100.0, 2)
+            fk_cls = "dist-pos" if fk > 0 else ("dist-neg" if fk < 0 else "dist-flat")
+            fark_html = f' <span class="{fk_cls}">({fk:+.2f}%)</span>'
         return (
             f"<span class='mono' title='Tarama zamanı: {tarama_saat}'>{tarama_fiyat:.2f} ₺</span>{saat_h}"
             f"<div class='sub'>Güncel: <span class='mono' style='color:#e4e4e7;'>{f_canli:.2f} ₺</span>{fark_html}</div>"
@@ -3107,9 +3108,10 @@ def build_full_html(
             s15_tip = f"15dk gecikmeli veri: {it['SAAT_15M']}" if it.get("SAAT_15M") else "15dk gecikmeli fiyat"
             ilk_f = it["TARAMA_FIYATI"]
             ilk_fark_html = ""
-            if ilk_f > 0 and abs(it["FIYAT"] - ilk_f) >= 0.01:
-                fk_t5 = (it["FIYAT"] / ilk_f - 1.0) * 100.0
-                ilk_fark_html = f' <span class="{"dist-pos" if fk_t5 >= 0 else "dist-neg"}">({fk_t5:+.1f}%)</span>'
+            if ilk_f > 0:
+                fk_t5 = round((it["FIYAT"] / ilk_f - 1.0) * 100.0, 2)
+                fk_t5_cls = "dist-pos" if fk_t5 > 0 else ("dist-neg" if fk_t5 < 0 else "dist-flat")
+                ilk_fark_html = f' <span class="{fk_t5_cls}">({fk_t5:+.2f}%)</span>'
             sr_t5 = it.get("SR", {})
             t5_sr_html = ""
             if sr_t5.get("d1") and sr_t5.get("r1"):
@@ -3170,7 +3172,7 @@ def build_full_html(
             t_gf = float(tk["giris_fiyat"])
             t_sf = float(tk["son_fiyat"])
             t_fk = float(tk.get("fark_pct", 0.0))
-            t_fk_cls = "dist-pos" if t_fk >= 0 else "dist-neg"
+            t_fk_cls = "dist-pos" if t_fk > 0 else ("dist-neg" if t_fk < 0 else "dist-flat")
             t_d1 = f"{tk['d1']:.2f} ₺" if tk.get("d1") else "—"
             t_r1 = f"{tk['r1']:.2f} ₺" if tk.get("r1") else "—"
             t_st = f"{tk['stop']:.2f} ₺" if tk.get("stop") else "—"
@@ -3431,6 +3433,7 @@ def build_full_html(
     .dk-badge {{ font-family: "JetBrains Mono", monospace; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }}
     .dist-pos {{ color: #34d399; font-weight: 700; }}
     .dist-neg {{ color: #fb7185; font-weight: 700; }}
+    .dist-flat {{ color: #a1a1aa; font-weight: 700; }}
     .excel-cta {{
       display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;
       background: linear-gradient(135deg, rgba(16,185,129,.09) 0%, var(--surface) 60%);
@@ -4436,9 +4439,9 @@ def telegram_bildirim_gonder(
         f_canli = f15["fiyat"] if (f15 and f15.get("fiyat")) else tarama_f
         saat_k = tarama_saat[-5:] if tarama_saat else ""
         fk_txt = ""
-        if tarama_f > 0 and abs(f_canli - tarama_f) >= 0.01:
+        if tarama_f > 0:
             fk = (f_canli / tarama_f - 1.0) * 100.0
-            fk_txt = f" ({fk:+.1f}%)"
+            fk_txt = f" ({fk:+.2f}%)"
         return f"Tarama ({saat_k}): {tarama_f:.2f} ₺ · Güncel: <b>{f_canli:.2f} ₺</b>{fk_txt}"
 
     xu_f = xu100_info.get("fiyat")
@@ -4493,9 +4496,9 @@ def telegram_bildirim_gonder(
                 r1_txt = f"{sr['r1']['fiyat']:.2f}" if sr.get("r1") else "—"
                 tv_url = f"https://tr.tradingview.com/chart/?symbol=BIST:{sym}&interval=D"
                 fk_t5 = ""
-                if it["TARAMA_FIYATI"] > 0 and abs(it["FIYAT"] - it["TARAMA_FIYATI"]) >= 0.01:
+                if it["TARAMA_FIYATI"] > 0:
                     fk_v = (it["FIYAT"] / it["TARAMA_FIYATI"] - 1.0) * 100.0
-                    fk_t5 = f" ({fk_v:+.1f}%)"
+                    fk_t5 = f" ({fk_v:+.2f}%)"
                 satirlar.append(
                     f"<b>#{idx_t} <a href=\"{tv_url}\">{sym}</a></b> — <b>{it['SKOR']}/100</b> · {_tg_html_temizle(it['SETUP_TIP'])}\n"
                     f"💰 Tarama ({it['MUM'][-5:]}): {it['TARAMA_FIYATI']:.2f} ₺ · Güncel: <b>{it['FIYAT']:.2f} ₺</b>{fk_t5}\n"

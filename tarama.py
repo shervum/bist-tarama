@@ -1828,14 +1828,13 @@ def motor_gunluk_uclu_uyanis(df_1d: pd.DataFrame, kapanis_modu: bool = False) ->
 # 7) DÜŞEN KIRILIMI (FATHERPRO) & TD SEQUENTIAL (PINE v5 BİREBİR)
 # =====================================================================
 
-def check_trend_breakout(df, L, R, include_retest=True, kapanis_modu=False, min_rvol=0.85):
+def check_trend_breakout(df, L, R, include_retest=True, kapanis_modu=False, min_rvol=0.0):
     if df is None or df.empty:
         return None
     n = len(df)
     if n <= (L + R + 2):
         return None
 
-    opens = df["Open"].values.astype(float)
     highs = df["High"].values.astype(float)
     lows = df["Low"].values.astype(float)
     closes = df["Close"].values.astype(float)
@@ -1863,43 +1862,9 @@ def check_trend_breakout(df, L, R, include_retest=True, kapanis_modu=False, min_
     if proj_min <= 0:
         return None
 
-    # Ihlal edilmis/eskimis trend cizgisini ele: i2 ile retest penceresi oncesi arasinda cizgi >%3 asilmamis olmali
-    ihlal_son = max(i2 + 1, n - 6)
-    for k in range(i2 + 1, ihlal_son):
-        proj_k = p2 + slope * (k - i2)
-        if proj_k > 0 and closes[k] > proj_k * 1.03:
-            return None
-
-    rng = highs[-1] - lows[-1]
-    kg = ((closes[-1] - lows[-1]) / rng) if rng > 0 else 0.5
-    retest_tepki_ok = (closes[-1] >= opens[-1]) or (kg >= 0.50)
-
+    # Orijinal FatherPro dusen kirilimi mantigi: taze kirilim + retest (ek hacim/ihlal kisitlamasi yok)
     fresh_bk = (closes[-1] > proj_min and closes[-2] <= prev_proj)
-    # Taze kirilimda hacim teyidi (RVOL >= 0.85); saglikli retestte dusuk hacim kabul edilir
-    if fresh_bk and min_rvol > 0 and "Volume" in df.columns and n >= 22:
-        vols = df["Volume"].values.astype(float)
-        vsma_cur = float(np.nanmean(vols[-21:-1]))
-        r_cur = (float(vols[-1]) / vsma_cur) if (np.isfinite(vols[-1]) and np.isfinite(vsma_cur) and vsma_cur > 0) else 0.0
-        if kapanis_modu:
-            fresh_rvol_ok = r_cur >= min_rvol
-        else:
-            vsma_prev = float(np.nanmean(vols[-22:-2])) if n >= 23 else vsma_cur
-            r_prev = (float(vols[-2]) / vsma_prev) if (np.isfinite(vols[-2]) and np.isfinite(vsma_prev) and vsma_prev > 0) else 0.0
-            fresh_rvol_ok = max(r_cur, r_prev) >= min_rvol
-        fresh_bk = fresh_bk and fresh_rvol_ok
-
-    # Gercek taze retest: onceki bar zaten kirilmis olmali (hacimsiz taze kirilimin retest kilifiyla sizmasini engeller)
-    yakin_kirilim_var = any(
-        closes[k] <= (p2 + slope * (k - i2))
-        for k in range(max(i2 + 1, n - 6), max(i2 + 1, n - 2))
-    )
-    retest_bk = (
-        include_retest
-        and (closes[-2] > prev_proj)
-        and (closes[-1] >= proj_min and lows[-1] <= proj_min)
-        and retest_tepki_ok
-        and yakin_kirilim_var
-    )
+    retest_bk = include_retest and (closes[-1] >= proj_min and lows[-1] <= proj_min)
 
     if fresh_bk or retest_bk:
         dist_min = ((closes[-1] - proj_min) / proj_min) * 100.0
@@ -4537,7 +4502,7 @@ def build_full_html(
     <section class="panel panel-orange" id="dusen">
       <div class="phdr">
         <div class="ptitle">📊 BIST DÜŞEN KIRILIMI TARAMA PANELİ</div>
-        <div class="pmeta">Taze Retest (Son 5 Bar): {"Açık" if INCLUDE_RETEST else "Kapalı"} · Kırılım Hacim: RVOL ≥ 0.85x · Maks. Uzaklık: ±{MAX_DIST}%</div>
+        <div class="pmeta">Retest: {"Açık" if INCLUDE_RETEST else "Kapalı"} · Orijinal FatherPro Ayarı · Maks. Uzaklık: ±{MAX_DIST}%</div>
       </div>
       {multi_html}
       <div class="dk-grid">

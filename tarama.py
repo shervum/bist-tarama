@@ -127,7 +127,7 @@ SEKTOR_CEVIRI = {
 def get_all_bist_stocks():
     headers = {"User-Agent": "Mozilla/5.0"}
 
-    # 1. Kaynak: TradingView Turkey Scanner (sembol + sektor)
+    # 1. Kaynak: TradingView Turkey Scanner (sembol + sektor + canli/resmi kapanis fiyati ve gunluk %)
     try:
         url = "https://scanner.tradingview.com/turkey/scan"
         payload = {
@@ -138,7 +138,7 @@ def get_all_bist_stocks():
             "options": {"lang": "tr"},
             "markets": ["turkey"],
             "symbols": {"query": {"types": []}, "tickers": []},
-            "columns": ["name", "sector"],
+            "columns": ["name", "sector", "close", "change"],
             "sort": {"sortBy": "name", "sortOrder": "asc"},
             "range": [0, 1500],
         }
@@ -146,6 +146,7 @@ def get_all_bist_stocks():
         r.raise_for_status()
         data = r.json().get("data", [])
         sektor_map = {}
+        tv_fiyat_map = {}
         stock_set = set()
         for item in data:
             s_raw = item.get("s", "")
@@ -158,9 +159,18 @@ def get_all_bist_stocks():
                 if len(d_cols) >= 2 and isinstance(d_cols[1], str) and d_cols[1].strip():
                     ham_sek = d_cols[1].strip()
                     sektor_map[sym] = SEKTOR_CEVIRI.get(ham_sek, ham_sek)
+                if len(d_cols) >= 3 and isinstance(d_cols[2], (int, float)) and np.isfinite(d_cols[2]) and d_cols[2] > 0:
+                    chg_val = None
+                    if len(d_cols) >= 4 and isinstance(d_cols[3], (int, float)) and np.isfinite(d_cols[3]):
+                        chg_val = round(float(d_cols[3]), 2)
+                    tv_fiyat_map[sym] = {
+                        "fiyat": round(float(d_cols[2]), 2),
+                        "gunluk_pct": chg_val,
+                        "kaynak": "TV",
+                    }
         stocks = sorted(stock_set)
         if len(stocks) >= 150:
-            return stocks, False, sektor_map
+            return stocks, False, sektor_map, tv_fiyat_map
     except Exception as e:
         print(f"TradingView API hatasi: {e}")
 
@@ -176,7 +186,7 @@ def get_all_bist_stocks():
         })
         stocks = [k for k in stocks if k.isalnum() and 3 <= len(k) <= 6 and k not in HARIC_SEMBOLLER]
         if len(stocks) >= 150:
-            return stocks, False, {}
+            return stocks, False, {}, {}
     except Exception as e:
         print(f"Bigpara API hatasi: {e}")
 
@@ -188,7 +198,7 @@ def get_all_bist_stocks():
         "SOKM", "TAVHL", "TCELL", "THYAO", "TKFEN", "TOASO", "TSKB", "TTKOM", "TUPRS", "ULKER",
         "VAKBN", "VESTL", "YEOTK", "YKBNK", "ZOREN",
     ]
-    return [k for k in yedek if k not in HARIC_SEMBOLLER], True, {}
+    return [k for k in yedek if k not in HARIC_SEMBOLLER], True, {}, {}
 
 
 def download_in_batches(tickers, period, interval, batch_size=BATCH_SIZE):
@@ -277,7 +287,7 @@ def saatlikten_4s_yap(df_1h_clean):
     return df_4h if not df_4h.empty else None
 
 
-def eksik_gunu_tamamla(df_d, df_h_clean):
+def eksik_gunu_tamamla(df_d, df_h_clean, tv_close=None):
     if df_d is None or df_d.empty:
         return None, False
     cols = ["Open", "High", "Low", "Close"]
@@ -290,37 +300,44 @@ def eksik_gunu_tamamla(df_d, df_h_clean):
         out.index = out.index.tz_convert("Europe/Istanbul").tz_localize(None)
     out.index = out.index.normalize()
 
-    if df_h_clean is None or df_h_clean.empty:
-        return out, False
-
-    agg_dict = {"Open": "first", "High": "max", "Low": "min", "Close": "last"}
-    if "Volume" in df_h_clean.columns:
-        agg_dict["Volume"] = "sum"
-    gunluk_h = df_h_clean[list(agg_dict.keys())].resample("1D").agg(agg_dict).dropna(subset=cols)
-    if "Volume" not in gunluk_h.columns:
-        gunluk_h["Volume"] = 0.0
-
-    eksik_gunler = gunluk_h[gunluk_h.index > out.index[-1]]
     guncellendi = False
+    if df_h_clean is not None and not df_h_clean.empty:
+        agg_dict = {"Open": "first", "High": "max", "Low": "min", "Close": "last"}
+        if "Volume" in df_h_clean.columns:
+            agg_dict["Volume"] = "sum"
+        gunluk_h = df_h_clean[list(agg_dict.keys())].resample("1D").agg(agg_dict).dropna(subset=cols)
+        if "Volume" not in gunluk_h.columns:
+            gunluk_h["Volume"] = 0.0
 
-    # Bugunun mumu df_d'de zaten varsa ama 1h verisi daha tazeyse senkronize et (1G / 4S tutarliligi)
-    son_gun = out.index[-1]
-    if son_gun in gunluk_h.index:
-        gh_son = gunluk_h.loc[son_gun]
-        if np.isfinite(gh_son["High"]) and gh_son["High"] > out.at[son_gun, "High"]:
-            out.at[son_gun, "High"] = float(gh_son["High"])
-        if np.isfinite(gh_son["Low"]) and gh_son["Low"] < out.at[son_gun, "Low"]:
-            out.at[son_gun, "Low"] = float(gh_son["Low"])
-        if np.isfinite(gh_son["Close"]) and gh_son["Close"] > 0:
-            out.at[son_gun, "Close"] = float(gh_son["Close"])
-        if "Volume" in gh_son.index and np.isfinite(gh_son["Volume"]) and gh_son["Volume"] > out.at[son_gun, "Volume"]:
-            out.at[son_gun, "Volume"] = float(gh_son["Volume"])
+        eksik_gunler = gunluk_h[gunluk_h.index > out.index[-1]]
+        son_gun = out.index[-1]
+        if son_gun in gunluk_h.index:
+            gh_son = gunluk_h.loc[son_gun]
+            if np.isfinite(gh_son["High"]) and gh_son["High"] > out.at[son_gun, "High"]:
+                out.at[son_gun, "High"] = float(gh_son["High"])
+            if np.isfinite(gh_son["Low"]) and gh_son["Low"] < out.at[son_gun, "Low"]:
+                out.at[son_gun, "Low"] = float(gh_son["Low"])
+            if tv_close is None and np.isfinite(gh_son["Close"]) and gh_son["Close"] > 0:
+                out.at[son_gun, "Close"] = float(gh_son["Close"])
+            if "Volume" in gh_son.index and np.isfinite(gh_son["Volume"]) and gh_son["Volume"] > out.at[son_gun, "Volume"]:
+                out.at[son_gun, "Volume"] = float(gh_son["Volume"])
+            guncellendi = True
+
+        if not eksik_gunler.empty:
+            out = pd.concat([out, eksik_gunler])
+            out = out[~out.index.duplicated(keep="last")].sort_index()
+            guncellendi = True
+
+    # TradingView resmi canli / 18:05 karanlik oda kapanis fiyatiyla son gunluk mumu birebir hizala
+    if tv_close is not None and np.isfinite(tv_close) and tv_close > 0 and not out.empty:
+        son_idx = out.index[-1]
+        out.at[son_idx, "Close"] = float(tv_close)
+        if float(tv_close) > out.at[son_idx, "High"]:
+            out.at[son_idx, "High"] = float(tv_close)
+        if float(tv_close) < out.at[son_idx, "Low"]:
+            out.at[son_idx, "Low"] = float(tv_close)
         guncellendi = True
 
-    if not eksik_gunler.empty:
-        out = pd.concat([out, eksik_gunler])
-        out = out[~out.index.duplicated(keep="last")].sort_index()
-        return out, True
     return out, guncellendi
 
 
@@ -705,12 +722,37 @@ def xu100_bilgileri_al():
                 if c_old > 0:
                     info["getiri_20b"] = (c_now / c_old - 1.0) * 100.0
 
+            # Resmi XU100 canli / kapanis fiyati ve gunluk % (TradingView Scanner — karanlik oda dahil)
+            tv_xu_close = None
+            tv_xu_chg = None
+            try:
+                r_xu = requests.post(
+                    "https://scanner.tradingview.com/turkey/scan",
+                    json={"symbols": {"tickers": ["BIST:XU100"]}, "columns": ["name", "close", "change"]},
+                    headers={"User-Agent": "Mozilla/5.0"},
+                    timeout=10,
+                )
+                if r_xu.status_code == 200:
+                    d_xu = r_xu.json().get("data", [])
+                    if d_xu and len(d_xu[0].get("d", [])) >= 3:
+                        c_v, ch_v = d_xu[0]["d"][1], d_xu[0]["d"][2]
+                        if isinstance(c_v, (int, float)) and np.isfinite(c_v) and c_v > 0:
+                            tv_xu_close = float(c_v)
+                        if isinstance(ch_v, (int, float)) and np.isfinite(ch_v):
+                            tv_xu_chg = float(ch_v)
+            except Exception:
+                pass
+
             df_d_raw = yf.download("XU100.IS", period="2y", interval="1d", auto_adjust=False, progress=False)
             if df_d_raw is not None and not df_d_raw.empty and isinstance(df_d_raw.columns, pd.MultiIndex):
                 df_d_raw.columns = df_d_raw.columns.get_level_values(0)
-            df_d, _ = eksik_gunu_tamamla(df_d_raw, c1)
+            df_d, _ = eksik_gunu_tamamla(df_d_raw, c1, tv_close=tv_xu_close)
 
-            if c1 is not None and not c1.empty:
+            if tv_xu_close is not None:
+                info["fiyat"] = tv_xu_close
+                if tv_xu_chg is not None:
+                    info["gunluk_yuzde"] = tv_xu_chg
+            elif c1 is not None and not c1.empty:
                 son_fiyat = float(c1["Close"].iloc[-1])
                 son_tarih = c1.index[-1].date()
                 info["fiyat"] = son_fiyat
@@ -951,12 +993,33 @@ def hesapla_supertrend(df: pd.DataFrame, period: int = 10, multiplier: float = 3
     return pd.Series(st, index=df.index), pd.Series(direction, index=df.index)
 
 
-def fiyat_15m_cek(semboller: list, df_1d_cache: dict) -> dict:
-    """Sadece taramadan cikan hisseler icin tek seferde 15 dk gecikmeli guncel fiyat ceker."""
+def fiyat_15m_cek(semboller: list, df_1d_cache: dict, tv_fiyat_map: dict = None, saat_etiket: str = "") -> dict:
+    """
+    Tum aday/takip hisseleri icin resmi guncel/kapanis fiyati ve gunluk % degisimi dondurur.
+    1) Birincil kaynak: TradingView BIST Scanner (18:05 karanlik oda kapanisi dahil birebir dogru)
+    2) Yedek kaynak: Yahoo Finance 15m (sadece TradingView'da eksik kalan semboller icin)
+    """
     if not semboller:
         return {}
-    tickers = [f"{s}.IS" for s in sorted(set(semboller))]
     sonuc = {}
+    eksikler = []
+    tv_map = tv_fiyat_map if isinstance(tv_fiyat_map, dict) else {}
+
+    for sym in sorted(set(semboller)):
+        tv_it = tv_map.get(sym)
+        if tv_it and tv_it.get("fiyat"):
+            sonuc[sym] = {
+                "fiyat": round(float(tv_it["fiyat"]), 2),
+                "saat": saat_etiket,
+                "gunluk_pct": tv_it.get("gunluk_pct"),
+            }
+        else:
+            eksikler.append(sym)
+
+    if not eksikler:
+        return sonuc
+
+    tickers = [f"{s}.IS" for s in eksikler]
     with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
         try:
             raw = yf.download(
@@ -974,7 +1037,7 @@ def fiyat_15m_cek(semboller: list, df_1d_cache: dict) -> dict:
     if raw is None or raw.empty:
         return sonuc
 
-    for sym in sorted(set(semboller)):
+    for sym in eksikler:
         tkr = f"{sym}.IS"
         try:
             if isinstance(raw.columns, pd.MultiIndex):
@@ -1767,9 +1830,18 @@ def make_tv_link(sym, interval="D", cls="sym-link"):
 def main():
     baslangic = time.time()
     simdi_ist = datetime.now(ZoneInfo("Europe/Istanbul"))
+    # 18:13 cron erken baslarsa karanlik oda kapanisinin (18:15) tam oturmasi icin bekle
+    if simdi_ist.weekday() < 5 and simdi_ist.hour == 18 and 10 <= simdi_ist.minute < 15:
+        hedef_1815 = simdi_ist.replace(minute=15, second=5, microsecond=0)
+        bekle_sn = max(0.0, (hedef_1815 - simdi_ist).total_seconds())
+        if bekle_sn > 0:
+            print(f"0) Kapanis taramasi icin 18:15 TRT bekleniyor ({bekle_sn:.0f} sn)...")
+            time.sleep(bekle_sn)
+            simdi_ist = datetime.now(ZoneInfo("Europe/Istanbul"))
+            baslangic = time.time()
     tr_time = simdi_ist.strftime("%d.%m.%Y %H:%M")
     seans_acik = (simdi_ist.weekday() < 5) and (
-        (10 <= simdi_ist.hour < 18) or (simdi_ist.hour == 18 and simdi_ist.minute <= 15)
+        (10 <= simdi_ist.hour < 18) or (simdi_ist.hour == 18 and simdi_ist.minute < 10)
     )
     aktif_4s_saat = 10 if simdi_ist.hour < 14 else 14
 
@@ -1778,9 +1850,9 @@ def main():
     xu100_20b = xu100_info["getiri_20b"]
     xu100_fiyat = xu100_info["fiyat"]
     xu100_gunluk = xu100_info["gunluk_yuzde"]
-    bist_hisseler, yedek_mi, sektor_map = get_all_bist_stocks()
+    bist_hisseler, yedek_mi, sektor_map, tv_fiyat_map = get_all_bist_stocks()
     tickers = [f"{s}.IS" for s in bist_hisseler]
-    print(f"   BIST100 Rejim: {xu100_info['rejim']} ({xu100_info['skor']}/100) | Toplam {len(bist_hisseler)} hisse ({len(sektor_map)} sektor) bulundu.")
+    print(f"   BIST100 Rejim: {xu100_info['rejim']} ({xu100_info['skor']}/100) | Toplam {len(bist_hisseler)} hisse ({len(sektor_map)} sektor, {len(tv_fiyat_map)} TV fiyat) bulundu.")
 
     print("2) 1 saatlik veriler indiriliyor (1S & 4S)...")
     data_1h_map = download_in_batches(tickers, period="1y", interval="1h", batch_size=BATCH_SIZE)
@@ -1806,9 +1878,18 @@ def main():
 
     for sym in bist_hisseler:
         tkr = f"{sym}.IS"
+        tv_it = tv_fiyat_map.get(sym)
+        tv_c = float(tv_it["fiyat"]) if (tv_it and tv_it.get("fiyat")) else None
         df_1h_clean = saatlik_temizle(data_1h_map.get(tkr))
         df_4h = saatlikten_4s_yap(df_1h_clean)
-        df_1d, eklendi = eksik_gunu_tamamla(data_1d_map.get(tkr), df_1h_clean)
+        if df_4h is not None and not df_4h.empty and tv_c is not None and tv_c > 0:
+            son_4h = df_4h.index[-1]
+            df_4h.at[son_4h, "Close"] = tv_c
+            if tv_c > df_4h.at[son_4h, "High"]:
+                df_4h.at[son_4h, "High"] = tv_c
+            if tv_c < df_4h.at[son_4h, "Low"]:
+                df_4h.at[son_4h, "Low"] = tv_c
+        df_1d, eklendi = eksik_gunu_tamamla(data_1d_map.get(tkr), df_1h_clean, tv_close=tv_c)
         if eklendi:
             tamamlanan_gun += 1
 
@@ -2080,8 +2161,8 @@ def main():
         aday_set.update(str(k).upper() for k in prev_watchlist.keys())
     aday_semboller = sorted(aday_set)
 
-    print(f"4) {len(aday_semboller)} aday/takip hissesi icin guncel fiyat ve MTF analiz yapiliyor...")
-    fiyat_15m_map = fiyat_15m_cek(aday_semboller, df_1d_cache)
+    print(f"4) {len(aday_semboller)} aday/takip hissesi icin resmi guncel/kapanis fiyati ve MTF analiz yapiliyor...")
+    fiyat_15m_map = fiyat_15m_cek(aday_semboller, df_1d_cache, tv_fiyat_map=tv_fiyat_map, saat_etiket=tr_time[-5:])
 
     new_state = {}
     korunan_sayac = 0
@@ -2789,14 +2870,17 @@ def build_full_html(
         saat_kisa = tarama_saat[-5:] if tarama_saat else ""
         saat_h = f" <span class='sub-t' title='Tarama: {tarama_saat}'>{saat_kisa}</span>" if saat_kisa else ""
         f_canli = f15["fiyat"] if (f15 and f15.get("fiyat")) else tarama_fiyat
-        fark_html = ""
-        if tarama_fiyat > 0:
-            fk = round((f_canli / tarama_fiyat - 1.0) * 100.0, 2)
-            fk_cls = "dist-pos" if fk > 0 else ("dist-neg" if fk < 0 else "dist-flat")
-            fark_html = f' <span class="{fk_cls}">({fk:+.2f}%)</span>'
+        gp = f15.get("gunluk_pct") if f15 else None
+        if gp is None and tarama_fiyat > 0:
+            gp = round((f_canli / tarama_fiyat - 1.0) * 100.0, 2)
+        pct_html = ""
+        if gp is not None:
+            gp_r = round(float(gp), 2)
+            gp_cls = "dist-pos" if gp_r > 0 else ("dist-neg" if gp_r < 0 else "dist-flat")
+            pct_html = f' <span class="{gp_cls}">({gp_r:+.2f}%)</span>'
         return (
             f"<span class='mono' title='Tarama zamanı: {tarama_saat}'>{tarama_fiyat:.2f} ₺</span>{saat_h}"
-            f"<div class='sub'>Güncel: <span class='mono' style='color:#e4e4e7;'>{f_canli:.2f} ₺</span>{fark_html}</div>"
+            f"<div class='sub'>Güncel: <span class='mono' style='color:#e4e4e7;'>{f_canli:.2f} ₺</span>{pct_html}</div>"
         )
 
     # BIST 100 2 Destek / 2 Direnc HTML
@@ -3105,11 +3189,12 @@ def build_full_html(
                 f'<span class="{"dist-pos" if gp >= 0 else "dist-neg"}" style="font-size:12.5px;">{gp:+.2f}%</span>'
                 if gp is not None else ""
             )
-            s15_tip = f"15dk gecikmeli veri: {it['SAAT_15M']}" if it.get("SAAT_15M") else "15dk gecikmeli fiyat"
+            s15_tip = f"Resmi güncel/kapanış verisi ({it['SAAT_15M']})" if it.get("SAAT_15M") else "Resmi güncel/kapanış fiyatı"
             ilk_f = it["TARAMA_FIYATI"]
+            t5_pct_val = gp if gp is not None else (round((it["FIYAT"] / ilk_f - 1.0) * 100.0, 2) if ilk_f > 0 else None)
             ilk_fark_html = ""
-            if ilk_f > 0:
-                fk_t5 = round((it["FIYAT"] / ilk_f - 1.0) * 100.0, 2)
+            if t5_pct_val is not None:
+                fk_t5 = round(float(t5_pct_val), 2)
                 fk_t5_cls = "dist-pos" if fk_t5 > 0 else ("dist-neg" if fk_t5 < 0 else "dist-flat")
                 ilk_fark_html = f' <span class="{fk_t5_cls}">({fk_t5:+.2f}%)</span>'
             sr_t5 = it.get("SR", {})
@@ -3193,10 +3278,17 @@ def build_full_html(
             else:
                 dur_b = f'<span class="badge b-ema">📡 TAKİPTE ({t_gun}/{TOP5_TAKIP_IS_GUNU}g)</span>'
             saat_tk = str(tk.get("giris_tarih", ""))
+            tk_f15 = fiyat_15m_map.get(t_sym)
+            tk_gp = tk_f15.get("gunluk_pct") if tk_f15 else None
+            tk_gp_html = ""
+            if tk_gp is not None:
+                tk_gp_r = round(float(tk_gp), 2)
+                tk_gp_cls = "dist-pos" if tk_gp_r > 0 else ("dist-neg" if tk_gp_r < 0 else "dist-flat")
+                tk_gp_html = f' <span class="{tk_gp_cls}">({tk_gp_r:+.2f}%)</span>'
             tk_rows += f"""
             <tr data-sym="{t_sym}">
               <td>{make_tv_link(t_sym)} {sektor_etiket(t_sym)}<div class="sub">{tk.get('setup_tip', '')}</div></td>
-              <td class="num"><span class="mono" title="Tarama: {saat_tk}">{t_gf:.2f} ₺</span> <span class="sub-t">{saat_tk[-5:]}</span><div class="sub">Güncel: <span class="mono" style="color:#e4e4e7;">{t_sf:.2f} ₺</span></div></td>
+              <td class="num"><span class="mono" title="Tarama: {saat_tk}">{t_gf:.2f} ₺</span> <span class="sub-t">{saat_tk[-5:]}</span><div class="sub">Güncel: <span class="mono" style="color:#e4e4e7;">{t_sf:.2f} ₺</span>{tk_gp_html}</div></td>
               <td class="num {t_fk_cls}">{t_fk:+.2f}%</td>
               <td class="num" style="color:#34d399;">{t_d1}</td>
               <td class="num" style="color:#fb7185;">{t_r1}</td>
@@ -4438,10 +4530,10 @@ def telegram_bildirim_gonder(
         f15 = fiyat_15m_map.get(sym)
         f_canli = f15["fiyat"] if (f15 and f15.get("fiyat")) else tarama_f
         saat_k = tarama_saat[-5:] if tarama_saat else ""
-        fk_txt = ""
-        if tarama_f > 0:
-            fk = (f_canli / tarama_f - 1.0) * 100.0
-            fk_txt = f" ({fk:+.2f}%)"
+        gp = f15.get("gunluk_pct") if f15 else None
+        if gp is None and tarama_f > 0:
+            gp = (f_canli / tarama_f - 1.0) * 100.0
+        fk_txt = f" ({float(gp):+.2f}%)" if gp is not None else ""
         return f"Tarama ({saat_k}): {tarama_f:.2f} ₺ · Güncel: <b>{f_canli:.2f} ₺</b>{fk_txt}"
 
     xu_f = xu100_info.get("fiyat")
@@ -4495,10 +4587,10 @@ def telegram_bildirim_gonder(
                 d1_txt = f"{sr['d1']['fiyat']:.2f}" if sr.get("d1") else "—"
                 r1_txt = f"{sr['r1']['fiyat']:.2f}" if sr.get("r1") else "—"
                 tv_url = f"https://tr.tradingview.com/chart/?symbol=BIST:{sym}&interval=D"
-                fk_t5 = ""
-                if it["TARAMA_FIYATI"] > 0:
-                    fk_v = (it["FIYAT"] / it["TARAMA_FIYATI"] - 1.0) * 100.0
-                    fk_t5 = f" ({fk_v:+.2f}%)"
+                gp_t5 = it.get("GUNLUK_PCT")
+                if gp_t5 is None and it["TARAMA_FIYATI"] > 0:
+                    gp_t5 = (it["FIYAT"] / it["TARAMA_FIYATI"] - 1.0) * 100.0
+                fk_t5 = f" ({float(gp_t5):+.2f}%)" if gp_t5 is not None else ""
                 satirlar.append(
                     f"<b>#{idx_t} <a href=\"{tv_url}\">{sym}</a></b> — <b>{it['SKOR']}/100</b> · {_tg_html_temizle(it['SETUP_TIP'])}\n"
                     f"💰 Tarama ({it['MUM'][-5:]}): {it['TARAMA_FIYATI']:.2f} ₺ · Güncel: <b>{it['FIYAT']:.2f} ₺</b>{fk_t5}\n"

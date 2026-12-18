@@ -7,6 +7,7 @@
 # =====================================================================
 
 import contextlib
+import hashlib
 import io
 import json
 import logging
@@ -4502,6 +4503,11 @@ def telegram_bildirim_gonder(
         print("[TG] TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID tanimli degil, bildirim atlandi.")
         return
 
+    chat_hash = hashlib.sha256(chat_raw.encode("utf-8")).hexdigest()[:12]
+    onceki_chat_hash = prev_state.get("TG_CHATS", {}).get("saat", "") if isinstance(prev_state.get("TG_CHATS"), dict) else ""
+    yeni_kanal_ozet = chat_hash != onceki_chat_hash
+    tam_ozet_modu = kapanis_ozeti_gonder or yeni_kanal_ozet
+
     # State anahtarlarini guncelle
     for it in top5_list:
         s = it["SEMBOL"]
@@ -4518,8 +4524,9 @@ def telegram_bildirim_gonder(
 
     new_state["TG_REJIM"] = {"saat": simdiki_rejim, "fiyat": float(xu100_info.get("skor", 50))}
     new_state["TG_OZET"] = {"saat": ozet_etiket if kapanis_ozeti_gonder else onceki_ozet, "fiyat": 1.0}
+    new_state["TG_CHATS"] = {"saat": chat_hash, "fiyat": 1.0}
 
-    if not any([takip_olaylari, yeni_top5, yeni_dk1h, yeni_ortak, kapanis_ozeti_gonder, rejim_degisti]):
+    if not any([takip_olaylari, yeni_top5, yeni_dk1h, yeni_ortak, tam_ozet_modu, rejim_degisti]):
         print(
             f"[TG] Yeni sinyal/alarm/ozet yok "
             f"(Top5:{len(top5_list)} | 1H Dusen:{len(dk_haftalik)} | Ortak:{len(ortak_list)} zaten bildirildi)."
@@ -4543,6 +4550,8 @@ def telegram_bildirim_gonder(
 
     if kapanis_ozeti_gonder:
         baslik = "🔔 <b>FATHERPRO · KAPANIŞ ÖZETİ</b>"
+    elif yeni_kanal_ozet:
+        baslik = "📡 <b>FATHERPRO · GÜNCEL TARAMA ÖZETİ</b>"
     elif takip_olaylari and not (yeni_top5 or yeni_dk1h or yeni_ortak):
         baslik = f"📡 <b>TOP 5 TAKİP ALARMI ({len(takip_olaylari)})</b>"
     elif rejim_degisti and not (yeni_top5 or yeni_dk1h or yeni_ortak or takip_olaylari):
@@ -4576,9 +4585,9 @@ def telegram_bildirim_gonder(
             )
 
     # 2) FATHERPRO TOP 5
-    goster_top5 = top5_list if kapanis_ozeti_gonder else yeni_top5
-    if goster_top5 or kapanis_ozeti_gonder:
-        etiket_t5 = f"FATHERPRO TOP 5 ({len(goster_top5)})" if kapanis_ozeti_gonder else f"YENİ TOP 5 ({len(goster_top5)})"
+    goster_top5 = top5_list if tam_ozet_modu else yeni_top5
+    if goster_top5 or tam_ozet_modu:
+        etiket_t5 = f"FATHERPRO TOP 5 ({len(goster_top5)})" if tam_ozet_modu else f"YENİ TOP 5 ({len(goster_top5)})"
         satirlar.append(f"\n━━━ <b>🧠 {etiket_t5}</b> ━━━")
         if goster_top5:
             for idx_t, it in enumerate(goster_top5, start=1):
@@ -4602,10 +4611,10 @@ def telegram_bildirim_gonder(
             satirlar.append("🛡️ Şu an veto kapılarından geçen Top 5 hissesi bulunmuyor.")
 
     # 3) DÜŞEN KIRILIMI · HAFTALIK (1H)
-    goster_dk1h = dk_haftalik if kapanis_ozeti_gonder else yeni_dk1h
+    goster_dk1h = dk_haftalik if tam_ozet_modu else yeni_dk1h
     if goster_dk1h:
         goster_dk1h_s = sorted(goster_dk1h, key=lambda x: x["Uzaklık"])
-        etiket_dk = f"DÜŞEN KIRILIMI · HAFTALIK ({len(goster_dk1h_s)})" if kapanis_ozeti_gonder else f"YENİ HAFTALIK DÜŞEN KIRILIMI ({len(goster_dk1h_s)})"
+        etiket_dk = f"DÜŞEN KIRILIMI · HAFTALIK ({len(goster_dk1h_s)})" if tam_ozet_modu else f"YENİ HAFTALIK DÜŞEN KIRILIMI ({len(goster_dk1h_s)})"
         satirlar.append(f"\n━━━ <b>📊 {etiket_dk}</b> ━━━")
         for it in goster_dk1h_s[:20]:
             sym = it["Hisse"]
@@ -4615,9 +4624,9 @@ def telegram_bildirim_gonder(
             )
 
     # 4) ORTAK ÇIKANLAR (2+ GRUP)
-    goster_ortak = ortak_list if kapanis_ozeti_gonder else yeni_ortak
+    goster_ortak = ortak_list if tam_ozet_modu else yeni_ortak
     if goster_ortak:
-        etiket_or = f"ORTAK ÇIKANLAR · 2+ GRUP ({len(goster_ortak)})" if kapanis_ozeti_gonder else f"YENİ ORTAK ÇIKANLAR ({len(goster_ortak)})"
+        etiket_or = f"ORTAK ÇIKANLAR · 2+ GRUP ({len(goster_ortak)})" if tam_ozet_modu else f"YENİ ORTAK ÇIKANLAR ({len(goster_ortak)})"
         satirlar.append(f"\n━━━ <b>⭐ {etiket_or}</b> ━━━")
         for it in goster_ortak[:20]:
             sym = it["SEMBOL"]

@@ -1787,7 +1787,7 @@ def motor_gunluk_uclu_uyanis(df_1d: pd.DataFrame, kapanis_modu: bool = False) ->
 # 7) DÜŞEN KIRILIMI (FATHERPRO) & TD SEQUENTIAL (PINE v5 BİREBİR)
 # =====================================================================
 
-def check_trend_breakout(df, L, R, include_retest=True):
+def check_trend_breakout(df, L, R, include_retest=True, kapanis_modu=False, min_rvol=1.0):
     if df is None or df.empty:
         return None
     n = len(df)
@@ -1827,6 +1827,19 @@ def check_trend_breakout(df, L, R, include_retest=True):
     retest_tepki_ok = (closes[-1] >= opens[-1]) or (kg >= 0.50)
 
     fresh_bk = (closes[-1] > proj_min and closes[-2] <= prev_proj)
+    # Taze kirilimda hacim teyidi (RVOL >= 1.0); saglikli retestte dusuk hacim kabul edilir
+    if fresh_bk and min_rvol > 0 and "Volume" in df.columns and n >= 22:
+        vols = df["Volume"].values.astype(float)
+        vsma_cur = float(np.nanmean(vols[-21:-1]))
+        r_cur = (float(vols[-1]) / vsma_cur) if (np.isfinite(vols[-1]) and np.isfinite(vsma_cur) and vsma_cur > 0) else 0.0
+        if kapanis_modu:
+            fresh_rvol_ok = r_cur >= min_rvol
+        else:
+            vsma_prev = float(np.nanmean(vols[-22:-2])) if n >= 23 else vsma_cur
+            r_prev = (float(vols[-2]) / vsma_prev) if (np.isfinite(vols[-2]) and np.isfinite(vsma_prev) and vsma_prev > 0) else 0.0
+            fresh_rvol_ok = max(r_cur, r_prev) >= min_rvol
+        fresh_bk = fresh_bk and fresh_rvol_ok
+
     # Gercek taze retest: son 5 bar icinde cizgi altindan yeni kirilim yapmis olmali
     yakin_kirilim_var = any(
         closes[k] <= (p2 + slope * (k - i2))
@@ -2276,7 +2289,7 @@ def main():
                 rs_fark = round(((fiyat / c_20_once - 1.0) * 100.0) - xu100_20b, 2) if c_20_once > 0 else 0.0
 
                 k_fiyat, k_rsi, k_rs = fiyat, rsi_val, rs_fark
-                k_hx, k_htl_m = round(_efektif_rvol(df_ind), 2), hacim_tl_m
+                k_hx, k_htl_m = round(_efektif_rvol(df_ind, kapanis_modu=kapanis_modu), 2), hacim_tl_m
 
                 # Akilli skorlama icin Tillson T3 (5, 0.7), EMA34, RSI Pozitif Uyumsuzluk ve tamamlanmis bar hacmi
                 if len(df_ind) >= 6:
@@ -2286,7 +2299,7 @@ def main():
                     prev_vsma = float(prev_row["VolSMA"]) if np.isfinite(prev_row["VolSMA"]) else 0.0
                     prev_hx = round(prev_vol / prev_vsma, 2) if prev_vsma > 0 else 0.0
                     prev_htl_m = round((float(prev_row["Close"]) * prev_vol) / 1_000_000.0, 2) if np.isfinite(prev_row["Close"]) else 0.0
-                    k_htl_m = max(hacim_tl_m, prev_htl_m)
+                    k_htl_m = hacim_tl_m if kapanis_modu else max(hacim_tl_m, prev_htl_m)
                     div_var, div_metin = _rsi_pozitif_uyumsuzluk_bul(df_ind)
                     sqz_son5 = int(df_ind["SQZ_ON"].iloc[-5:].sum()) >= 2 if "SQZ_ON" in df_ind.columns else False
                     ema_sik_son3 = bool((df_ind["EMA_SIKISMA_YUZDE"].iloc[-3:] <= 2.5).any()) if "EMA_SIKISMA_YUZDE" in df_ind.columns else False
@@ -2418,28 +2431,33 @@ def main():
 
         # --- PANEL 2: DÜŞEN KIRILIMI (1S, 4S, 1G, 1H) ---
         if df_1h_clean is not None:
-            r1 = check_trend_breakout(df_1h_clean, 55, 21, include_retest=INCLUDE_RETEST)
+            r1 = check_trend_breakout(df_1h_clean, 55, 21, include_retest=INCLUDE_RETEST, kapanis_modu=kapanis_modu)
             if r1:
                 dk_results["1S"].append({"Hisse": sym, "Fiyat": r1[0], "Uzaklık": r1[1]})
                 dk_multi[sym].append("1S")
 
         if df_4h is not None:
-            r4 = check_trend_breakout(df_4h, 55, 21, include_retest=INCLUDE_RETEST)
+            r4 = check_trend_breakout(df_4h, 55, 21, include_retest=INCLUDE_RETEST, kapanis_modu=kapanis_modu)
             if r4:
                 dk_results["4S"].append({"Hisse": sym, "Fiyat": r4[0], "Uzaklık": r4[1]})
                 dk_multi[sym].append("4S")
 
         df_1w = None
         if df_1d is not None:
-            rd = check_trend_breakout(df_1d, 34, 13, include_retest=INCLUDE_RETEST)
+            rd = check_trend_breakout(df_1d, 34, 13, include_retest=INCLUDE_RETEST, kapanis_modu=kapanis_modu)
             if rd:
                 dk_results["GÜNLÜK"].append({"Hisse": sym, "Fiyat": rd[0], "Uzaklık": rd[1]})
                 dk_multi[sym].append("GÜNLÜK")
 
-            df_1w = df_1d.resample("W-FRI").agg({
-                "Open": "first", "High": "max", "Low": "min", "Close": "last",
-            }).dropna()
-            rw = check_trend_breakout(df_1w, 5, 2, include_retest=INCLUDE_RETEST)
+            w_agg = {"Open": "first", "High": "max", "Low": "min", "Close": "last"}
+            if "Volume" in df_1d.columns:
+                w_agg["Volume"] = "sum"
+            df_1w = df_1d.resample("W-FRI").agg(w_agg).dropna(subset=["Open", "High", "Low", "Close"])
+            rw = check_trend_breakout(
+                df_1w, 5, 2,
+                include_retest=INCLUDE_RETEST,
+                kapanis_modu=(kapanis_modu and not hafta_ici_gecici),
+            )
             if rw:
                 dk_results["HAFTALIK"].append({"Hisse": sym, "Fiyat": rw[0], "Uzaklık": rw[1]})
                 dk_multi[sym].append("HAFTALIK")
@@ -2604,6 +2622,31 @@ def main():
         [x for x in tum_birlesik if len(x.get("AILELER", [])) >= 2],
         key=lambda x: (-len(x.get("AILELER", [])), -len(x["STRATEJILER"]), x["SEMBOL"]),
     )
+    # Ortak Cikanlar icin Top 5 ile birebir ayni hibrit 2 Destek (D1, D2) / 2 Direnc (R1, R2) seviyelerini hesapla
+    for o_it in ortak_list:
+        o_sym = o_it["SEMBOL"]
+        o_df_d = df_1d_cache.get(o_sym)
+        o_f15 = fiyat_15m_map.get(o_sym)
+        o_fiyat = float(o_f15["fiyat"]) if (o_f15 and o_f15.get("fiyat")) else float(o_it["FIYAT"])
+        o_sr = {"d1": None, "d2": None, "r1": None, "r2": None}
+        if o_df_d is not None and len(o_df_d) >= 40:
+            o_e34 = float(hesapla_ema(o_df_d["Close"], 34).iloc[-1])
+            o_e55 = float(hesapla_ema(o_df_d["Close"], 55).iloc[-1])
+            o_e200 = float(hesapla_ema(o_df_d["Close"], 200).iloc[-1]) if len(o_df_d) >= 150 else np.nan
+            o_st_val, _ = hesapla_supertrend(o_df_d.iloc[-120:], period=10, multiplier=3.0)
+            o_atr = float(hesapla_atr_wilder(o_df_d, 14).iloc[-1])
+            o_sr = hesapla_destek_direnc(
+                o_df_d,
+                o_fiyat,
+                atr_d=o_atr,
+                extra_levels=[
+                    (o_e34, "EMA34", 2.4),
+                    (o_e55, "EMA55", 1.8),
+                    (o_e200, "EMA200", 2.8),
+                    (float(o_st_val.iloc[-1]), "ST", 2.2),
+                ],
+            )
+        o_it["SR"] = o_sr
     top5_list, veto_ozet, veto_adaylar = akilli_top5_sec(
         tum_birlesik,
         skor_verisi_haritasi,
@@ -2733,8 +2776,16 @@ def akilli_top5_sec(
         if not all(np.isfinite(v) for v in [c4, pc4, op4, e34_4, pe34_4, t3_4, pt3_4, p2t3_4, rsi_4]) or c4 <= 0:
             continue
 
-        # --- VETO 1: LİKİDİTE (SIĞ TAHTA KİLİDİ — TAMAMLANMIŞ BAR KORUMALI) ---
-        if htl_eff < 5.0:
+        # --- VETO 1: LİKİDİTE (SIĞ TAHTA KİLİDİ) ---
+        # Kapanista tek 4S barin yarisindan ziyade gunluk ciro (>=10M) veya son 4S bar (>=5M) kabul edilir
+        d_ciro_m = 0.0
+        if "Volume" in df_d.columns and not df_d.empty:
+            v_d_son = float(df_d["Volume"].iloc[-1])
+            c_d_son = float(df_d["Close"].iloc[-1])
+            if np.isfinite(v_d_son) and np.isfinite(c_d_son):
+                d_ciro_m = (c_d_son * v_d_son) / 1_000_000.0
+        likidite_ref_m = max(htl_eff, d_ciro_m / 2.0) if kapanis_modu else htl_eff
+        if likidite_ref_m < 5.0:
             veto_sayac["likidite"] += 1
             continue
 
@@ -2749,7 +2800,7 @@ def akilli_top5_sec(
             veto_sayac["tavan"] += 1
             veto_adaylar.append({
                 "SEMBOL": sym, "SKOR": 0, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
-                "RS_FARK": rs, "GRUP_STR": it["GRUP_STR"], "SEKTOR": it.get("SEKTOR", ""),
+                "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
                 "SEBEP": f"🔒 Tavan Kilidi (+%{gunluk_pct:.1f})",
             })
             continue
@@ -2806,7 +2857,7 @@ def akilli_top5_sec(
             veto_sayac["uzaklik"] += 1
             veto_adaylar.append({
                 "SEMBOL": sym, "SKOR": 0, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
-                "RS_FARK": rs, "GRUP_STR": it["GRUP_STR"], "SEKTOR": it.get("SEKTOR", ""),
+                "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
                 "SEBEP": f"⏳ Gitmiş / Pullback Bekle ({' · '.join(uzak_nedenler[:2])})",
             })
             continue
@@ -2853,7 +2904,7 @@ def akilli_top5_sec(
             veto_sayac["direnc"] += 1
             veto_adaylar.append({
                 "SEMBOL": sym, "SKOR": 0, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
-                "RS_FARK": rs, "GRUP_STR": it["GRUP_STR"], "SEKTOR": it.get("SEKTOR", ""),
+                "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
                 "SEBEP": f"🧱 60G Direnç (+%{direnc_mesafe_pct:.1f} · {rr_orani:.1f}R)",
             })
             continue
@@ -3121,6 +3172,11 @@ def akilli_top5_sec(
         # --- VETO 4: MİNİMUM KALİTE BARAJI (SKOR >= 65) ---
         if puan < TOP5_MIN_SKOR:
             veto_sayac["skor"] += 1
+            veto_adaylar.append({
+                "SEMBOL": sym, "SKOR": puan, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
+                "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
+                "SEBEP": f"📉 Düşük Skor ({puan}<{TOP5_MIN_SKOR})",
+            })
             continue
 
         if puan >= 80:
@@ -3133,7 +3189,10 @@ def akilli_top5_sec(
             derece = "⚪ C ZAYIF"
 
         # --- SETUP KİMLİĞİ & İDEAL ALIM BÖLGESİ ---
-        if div_var:
+        # Hisse EMA34 ustunde sikismadan cikiyorsa SIKISMA PATLAMASI, EMA34 altindan donuyorsa DIP DONUSU onceliklidir
+        if vcp_var and fiyat_canli > e34_d:
+            setup_tip = "💣 SIKIŞMA PATLAMASI"
+        elif div_var:
             setup_tip = "🧲 DİP DÖNÜŞÜ"
         elif vcp_var:
             setup_tip = "💣 SIKIŞMA PATLAMASI"
@@ -3361,15 +3420,29 @@ def build_full_html(
             a_pills = " ".join(aile_rozet_map.get(a, f'<span class="badge b-dip">{a}</span>') for a in aileler)
             st_txt = " · ".join(it["STRATEJILER"])
             rsi_txt = f"{it['RSI']:.1f}" if isinstance(it["RSI"], (int, float)) else "—"
+            o_sr = it.get("SR", {})
+            o_sr_row = ""
+            if o_sr.get("d1") and o_sr.get("r1"):
+                o_sr_row = f"""
+            <tr class="ortak-sr-row{' row-gold' if a_say >= 3 else ''}">
+              <td colspan="6" style="padding:2px 13px 12px 13px;border-bottom:1px solid rgba(255,255,255,0.06);">
+                <div class="sr-strip t5-sr" style="margin-bottom:0;">
+                  <div class="sr-pill sr-sup"><span class="sr-lbl">🟢 D1</span> {sr_etiket_fmt(o_sr['d1'])}</div>
+                  <div class="sr-pill sr-sup"><span class="sr-lbl">🟢 D2</span> {sr_etiket_fmt(o_sr['d2'])}</div>
+                  <div class="sr-pill sr-res"><span class="sr-lbl">🔴 R1</span> {sr_etiket_fmt(o_sr['r1'])}</div>
+                  <div class="sr-pill sr-res"><span class="sr-lbl">🔴 R2</span> {sr_etiket_fmt(o_sr['r2'])}</div>
+                </div>
+              </td>
+            </tr>"""
             ortak_rows += f"""
             <tr class="{'row-gold' if a_say >= 3 else ''}" data-sym="{it['SEMBOL']}">
-              <td class="sub">{idx_o}</td>
-              <td>{make_tv_link(it['SEMBOL'])}{yeni_rozet(it['SEMBOL'])}{f'<div class="sub">{sektor_etiket(it["SEMBOL"])}</div>' if sektor_map.get(it['SEMBOL']) else ''}</td>
-              <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{a_pills}</div></td>
-              <td class="num price">{fiyat_15m_html(it['SEMBOL'], it['FIYAT'], it['MUM'])}</td>
-              <td class="num">{rsi_txt}</td>
-              <td style="color:#d4d4d8;font-size:12px;">{st_txt}</td>
-            </tr>"""
+              <td class="sub"{' style="border-bottom:none;"' if o_sr_row else ''}>{idx_o}</td>
+              <td{' style="border-bottom:none;"' if o_sr_row else ''}>{make_tv_link(it['SEMBOL'])}{yeni_rozet(it['SEMBOL'])}{f'<div class="sub">{sektor_etiket(it["SEMBOL"])}</div>' if sektor_map.get(it['SEMBOL']) else ''}</td>
+              <td{' style="border-bottom:none;"' if o_sr_row else ''}><div style="display:flex;flex-wrap:wrap;gap:4px;">{a_pills}</div></td>
+              <td class="num price"{' style="border-bottom:none;"' if o_sr_row else ''}>{fiyat_15m_html(it['SEMBOL'], it['FIYAT'], it['MUM'])}</td>
+              <td class="num"{' style="border-bottom:none;"' if o_sr_row else ''}>{rsi_txt}</td>
+              <td style="color:#d4d4d8;font-size:12px;{'border-bottom:none;' if o_sr_row else ''}">{st_txt}</td>
+            </tr>{o_sr_row}"""
         ortak_tablo = f"""
         <div class="twrap"><table class="tbl">
           <thead><tr>
@@ -4021,9 +4094,11 @@ def build_full_html(
     .sec-tag {{ display: inline-block; font-size: 10px; color: var(--text-2); background: rgba(255,255,255,.05); border: 1px solid var(--border); padding: 1px 6px; border-radius: 5px; margin-left: 4px; vertical-align: middle; }}
     .badge-new {{ display: inline-block; font-size: 9.5px; font-weight: 800; color: #052e16; background: #34d399; padding: 1px 6px; border-radius: 5px; margin-left: 4px; vertical-align: middle; letter-spacing: .03em; }}
     .sr-strip {{
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
     }}
+    @media (max-width: 900px) {{ .sr-strip {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+    .ortak-sr-row:hover {{ background: transparent !important; }}
     .t5-sr {{ margin-top: 0; margin-bottom: 10px; padding-top: 0; border-top: none; }}
     .sr-pill {{
       background: #070709; border: 1px solid var(--border); border-radius: 9px;
@@ -4132,7 +4207,7 @@ def build_full_html(
     <section class="panel panel-orange" id="dusen">
       <div class="phdr">
         <div class="ptitle">📊 BIST DÜŞEN KIRILIMI TARAMA PANELİ</div>
-        <div class="pmeta">Taze Retest (Son 5 Bar): {"Açık" if INCLUDE_RETEST else "Kapalı"} · ADJ: {"Açık" if USE_DIV_ADJ else "Kapalı"} · Maks. Uzaklık: ±{MAX_DIST}%</div>
+        <div class="pmeta">Taze Retest (Son 5 Bar): {"Açık" if INCLUDE_RETEST else "Kapalı"} · Kırılım Hacim: RVOL ≥ 1.0x · Maks. Uzaklık: ±{MAX_DIST}%</div>
       </div>
       {multi_html}
       <div class="dk-grid">
@@ -4443,7 +4518,7 @@ GSHEET_SEKME_KOLONLARI = [
 # (Sekme Adi, Banner Basligi, Tab/Aksan Rengi RGB)
 GSHEET_SEKMELER = [
     ("TOP 5",          "🧠 FATHERPRO · TOP 5 (PRO v4 SENTEZ · VETO KİLİTLİ)", (8, 145, 178)),
-    ("ORTAK_CIKANLAR", "⭐ FATHERPRO · ORTAK ÇIKANLAR (2+ GRUP ONAYI)",        (217, 119, 6)),
+    ("ORTAK_CIKANLAR", "⭐ FATHERPRO · ORTAK ÇIKANLAR (2+ AİLE ONAYI)",        (217, 119, 6)),
     ("DUSEN_KIRILIMI", "📊 FATHERPRO · DÜŞEN KIRILIMI (1S · 4S · 1G · 1H)",   (234, 88, 12)),
     ("DIP_VE_EMA",     "🚀 FATHERPRO · DİP TARAMA & EMA SIKIŞMA (4S)",         (2, 132, 199)),
     ("TD_SEQUENTIAL",  "🎯 FATHERPRO · TD SEQUENTIAL (9-13-9 & T-AL)",         (5, 150, 105)),
@@ -4618,7 +4693,7 @@ def _gs_ozet_karne_hazirla(sh, sep: str, tr_time: str):
     satirlar = []
     gorunen_isimler = [
         ("TOP 5",          "🧠 FATHERPRO TOP 5 (PRO v4)"),
-        ("ORTAK_CIKANLAR", "⭐ ORTAK ÇIKANLAR (2+ Grup)"),
+        ("ORTAK_CIKANLAR", "⭐ ORTAK ÇIKANLAR (2+ Aile)"),
         ("DUSEN_KIRILIMI", "📊 DÜŞEN KIRILIMI"),
         ("DIP_VE_EMA",     "🚀 DİP TARAMA & EMA SIKIŞMA"),
         ("TD_SEQUENTIAL",  "🎯 TD SEQUENTIAL"),
@@ -4638,15 +4713,15 @@ def _gs_ozet_karne_hazirla(sh, sep: str, tr_time: str):
         ])
 
     t_row = 3 + len(satirlar)
-    agirlikli_pay = " + ".join(f"IFERROR(B{r}*F{r}{sep}0)" for r in range(3, t_row))
-    agirlikli_payda = f'SUMIF(F3:F{t_row - 1}{sep}"<>"{sep}B3:B{t_row - 1})'
+    toplam_pay = " + ".join(f"IFERROR(SUM('{sekme}'!F3:F){sep}0)" for sekme, _ in gorunen_isimler)
+    toplam_payda = " + ".join(f"COUNT('{sekme}'!F3:F)" for sekme, _ in gorunen_isimler)
     satirlar.append([
         "GENEL ÖZET (TÜM SEKMELER)",
         f"=SUM(B3:B{t_row - 1})",
         f"=SUM(C3:C{t_row - 1})",
         f"=SUM(D3:D{t_row - 1})",
         f'=IF((C{t_row}+D{t_row})>0{sep}C{t_row}/(C{t_row}+D{t_row}){sep}"")',
-        f'=IF(({agirlikli_payda})>0{sep}({agirlikli_pay})/({agirlikli_payda}){sep}"")',
+        f'=IF(({toplam_payda})>0{sep}({toplam_pay})/({toplam_payda}){sep}"")',
         f'=IF(COUNT(G3:G{t_row - 1})>0{sep}MAX(G3:G{t_row - 1}){sep}"")',
         f'=IF(COUNT(H3:H{t_row - 1})>0{sep}MIN(H3:H{t_row - 1}){sep}"")',
     ])

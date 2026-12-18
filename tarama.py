@@ -587,6 +587,7 @@ def top5_takip_guncelle(
     fiyat_15m_map: dict,
     tr_time: str,
     simdi_ist: datetime,
+    tv_fiyat_map: dict = None,
 ) -> tuple:
     """
     Top 5'e giren hisseleri 5 is gunu boyunca (taramadan dusseler bile) takip eder.
@@ -602,24 +603,22 @@ def top5_takip_guncelle(
     aktif_top5_set = {it["SEMBOL"] for it in top5_list}
 
     # 1) Yeni Top 5 hisselerini takibe al veya mevcut olanlari isaretle
-    # STOP sonrasi 2 is gunu, HEDEF sonrasi 1 is gunu soguma (cooldown) uygulanir; yeniden acilista taze tarih/fiyat yazilir
+    # Ilk giriste de (mevcut is None) dogrudan Top 5'e giris ani (tr_time & it['FIYAT']) baz alinir;
+    # boylece eski tarama fiyati kendi stopunun altinda kalmaz ve 5 is gunu eksiksiz baslar.
+    # STOP sonrasi 2 is gunu, HEDEF sonrasi 1 is gunu soguma (cooldown) uygulanir.
     for it in top5_list:
         sym = it["SEMBOL"]
         mevcut = wl.get(sym)
         if mevcut is None:
             yeniden_ac = True
-            taze_acilis = False
         elif mevcut.get("durum") == "STOP":
             soguma_gun = _is_gunu_farki(mevcut.get("kapandi_tarih", mevcut.get("giris_tarih", tr_time)), simdi_ist)
             yeniden_ac = soguma_gun >= 2
-            taze_acilis = True
         elif mevcut.get("durum") == "HEDEF":
             soguma_gun = _is_gunu_farki(mevcut.get("kapandi_tarih", mevcut.get("giris_tarih", tr_time)), simdi_ist)
             yeniden_ac = soguma_gun >= 1
-            taze_acilis = True
         else:
             yeniden_ac = False
-            taze_acilis = False
 
         if yeniden_ac:
             sr = it.get("SR", {})
@@ -628,8 +627,8 @@ def top5_takip_guncelle(
             r1_f = sr["r1"]["fiyat"] if sr.get("r1") else None
             wl[sym] = {
                 "sembol": sym,
-                "giris_tarih": tr_time if taze_acilis else it["MUM"],
-                "giris_fiyat": round(float(it["FIYAT"] if taze_acilis else it["TARAMA_FIYATI"]), 2),
+                "giris_tarih": tr_time,
+                "giris_fiyat": round(float(it["FIYAT"]), 2),
                 "skor": int(it["SKOR"]),
                 "setup_tip": it["SETUP_TIP"],
                 "d1": round(float(d1_f), 2) if d1_f else None,
@@ -693,27 +692,40 @@ def top5_takip_guncelle(
         d1_f = rec.get("d1")
         r1_f = rec.get("r1")
 
-        if stop_f > 0 and f_canli <= stop_f:
+        # Onceki gunlerden gelen aktif takiplerde 30dk aralikta kacan gun ici fitil dokunuslarini da yakala
+        f_low = f_canli
+        f_high = f_canli
+        if gecen_gun >= 1 and isinstance(tv_fiyat_map, dict):
+            tv_hl = tv_fiyat_map.get(sym)
+            if isinstance(tv_hl, dict):
+                lo_v = tv_hl.get("low")
+                hi_v = tv_hl.get("high")
+                if isinstance(lo_v, (int, float)) and np.isfinite(lo_v) and lo_v > 0:
+                    f_low = min(f_low, round(float(lo_v), 2))
+                if isinstance(hi_v, (int, float)) and np.isfinite(hi_v) and hi_v > 0:
+                    f_high = max(f_high, round(float(hi_v), 2))
+
+        if stop_f > 0 and f_low <= stop_f:
             rec["durum"] = "STOP"
             rec["kapandi_tarih"] = tr_time
             if "STOP" not in uyarilar:
                 uyarilar.append("STOP")
-                olaylar.append({"tip": "STOP", "etiket": "🛑 STOP OLDU", "rec": dict(rec), "fiyat": f_canli})
-        elif hedef_f > 0 and f_canli >= hedef_f:
+                olaylar.append({"tip": "STOP", "etiket": "🛑 STOP OLDU", "rec": dict(rec), "fiyat": f_low})
+        elif hedef_f > 0 and f_high >= hedef_f:
             rec["durum"] = "HEDEF"
             rec["kapandi_tarih"] = tr_time
             if "HEDEF" not in uyarilar:
                 uyarilar.append("HEDEF")
-                olaylar.append({"tip": "HEDEF", "etiket": "🎯 HEDEF GELDİ", "rec": dict(rec), "fiyat": f_canli})
+                olaylar.append({"tip": "HEDEF", "etiket": "🎯 HEDEF GELDİ", "rec": dict(rec), "fiyat": f_high})
         else:
-            if d1_f and giris_f > d1_f * 1.008 and stop_f < f_canli <= d1_f * 1.008:
+            if d1_f and giris_f > d1_f * 1.008 and stop_f < f_low <= d1_f * 1.008:
                 if "D1" not in uyarilar:
                     uyarilar.append("D1")
-                    olaylar.append({"tip": "D1", "etiket": "🟢 D1 DESTEK SEVİYESİNE GELDİ", "rec": dict(rec), "fiyat": f_canli})
-            if r1_f and giris_f < r1_f * 0.992 and (r1_f * 0.992 <= f_canli < (hedef_f if hedef_f > 0 else 1e12)):
+                    olaylar.append({"tip": "D1", "etiket": "🟢 D1 DESTEK SEVİYESİNE GELDİ", "rec": dict(rec), "fiyat": f_low})
+            if r1_f and giris_f < r1_f * 0.992 and (r1_f * 0.992 <= f_high < (hedef_f if hedef_f > 0 else 1e12)):
                 if "R1" not in uyarilar:
                     uyarilar.append("R1")
-                    olaylar.append({"tip": "R1", "etiket": "🔴 R1 DİRENÇ SEVİYESİNE GELDİ", "rec": dict(rec), "fiyat": f_canli})
+                    olaylar.append({"tip": "R1", "etiket": "🔴 R1 DİRENÇ SEVİYESİNE GELDİ", "rec": dict(rec), "fiyat": f_high})
 
         rec["uyarilar"] = uyarilar
         new_wl[sym] = rec
@@ -861,7 +873,7 @@ def hesapla_destek_direnc(df_d: pd.DataFrame, fiyat: float, atr_d: float = np.na
     }
 
 
-def xu100_bilgileri_al(son_islem_gunu=None, tv_yeni_bar_izin: bool = False):
+def xu100_bilgileri_al(son_islem_gunu=None, tv_yeni_bar_izin: bool = False, hedef_4s_saat: int = 14, tv_4s_izin: bool = True):
     """XU100 icin 20 bar 4H getiri, guncel fiyat, gunluk % ve detayli piyasa rejimi analizi dondurur."""
     info = {
         "getiri_20b": 0.0,
@@ -920,6 +932,22 @@ def xu100_bilgileri_al(son_islem_gunu=None, tv_yeni_bar_izin: bool = False):
                 df_h.columns = df_h.columns.get_level_values(0)
             c1 = saatlik_temizle(df_h)
             df_4h = saatlikten_4s_yap(c1)
+            # XU100 4S son barina da hisselerle hizali sekilde canli TV kapanisi yansitilir (RS sapmasini onler)
+            if (
+                df_4h is not None
+                and not df_4h.empty
+                and tv_xu_close is not None
+                and tv_xu_close > 0
+                and tv_4s_izin
+                and son_islem_gunu is not None
+            ):
+                son_xu_4h = df_4h.index[-1]
+                if son_xu_4h.date() == son_islem_gunu and son_xu_4h.hour == hedef_4s_saat:
+                    df_4h.at[son_xu_4h, "Close"] = tv_xu_close
+                    if tv_xu_close > df_4h.at[son_xu_4h, "High"]:
+                        df_4h.at[son_xu_4h, "High"] = tv_xu_close
+                    if tv_xu_close < df_4h.at[son_xu_4h, "Low"]:
+                        df_4h.at[son_xu_4h, "Low"] = tv_xu_close
             if df_4h is not None and len(df_4h) > RS_DIRENC_PERIYOT + 1:
                 c_now = float(df_4h["Close"].iloc[-1])
                 c_old = float(df_4h["Close"].iloc[-(RS_DIRENC_PERIYOT + 1)])
@@ -1103,10 +1131,14 @@ def _rsi_pozitif_uyumsuzluk_bul(df: pd.DataFrame):
     c_now, o_now = float(df.iloc[-1]["Close"]), float(df.iloc[-1]["Open"])
     if not all(np.isfinite(v) for v in [l1, l2, r1, r2, r_now, r_prev, c_now, o_now]) or min(l1, l2) <= 0:
         return False, ""
+    # Iki dip arasinda belirgin ara tepe (bounce) teyidi (tek parca dususu eler)
+    ara_high = float(df["High"].iloc[pos1:pos2].max())
+    ara_rsi = float(df["RSI14"].iloc[pos1:pos2].max())
+    ara_tepe_ok = (np.isfinite(ara_high) and ara_high >= max(l1, l2) * 1.02) or (np.isfinite(ara_rsi) and ara_rsi >= r1 + 4.0)
     # Dusen bicaga puan vermemek icin RSI yukari donus teyidi + dipten asiri uzaklasmamis olma sarti aranir
     dipten_uzak_pct = (c_now - l2) / l2 * 100.0
     donus_teyit = (r_now > r_prev) and (c_now >= o_now or r_now >= r2 + 1.0) and (dipten_uzak_pct <= 8.0) and (r_now <= 60.0)
-    if (l2 < l1 * 0.995) and (r2 >= r1 + 2.5) and (r1 <= 45.0) and donus_teyit:
+    if (l2 < l1 * 0.995) and (r2 >= r1 + 2.5) and (r1 <= 45.0) and ara_tepe_ok and donus_teyit:
         return True, f"{r1:.0f}→{r2:.0f}"
     return False, ""
 
@@ -1421,10 +1453,11 @@ def motor_dip_tarama(df: pd.DataFrame) -> Optional[dict]:
     prev = dip_tek_mum(df, last_idx - 1)
     if prev["Valid"] and prev["Signal"]:
         row = df.iloc[last_idx]
-        c, uf, ema, rsi = float(row["Close"]), float(row["UstFibo"]), float(row[f"EMA{DIP_EMA_PERIYOT}"]), float(row["RSI14"])
-        if all(np.isfinite(v) and v > 0 for v in [c, uf, ema]) and np.isfinite(rsi):
+        op, c, uf, ema, rsi = float(row["Open"]), float(row["Close"]), float(row["UstFibo"]), float(row[f"EMA{DIP_EMA_PERIYOT}"]), float(row["RSI14"])
+        if all(np.isfinite(v) and v > 0 for v in [op, c, uf, ema]) and np.isfinite(rsi):
             uzak = (c - uf) / uf * 100.0
-            if (c > ema) and (c > uf) and (uzak <= DIP_1BAR_MAKS_FIBO_USTU_YUZDE) and (DIP_1BAR_RSI_ALT <= rsi <= DIP_1BAR_RSI_UST):
+            devam_mum_ok = (c >= op) or (_mum_kapanis_gucu(row) >= 0.40)
+            if devam_mum_ok and (c > ema) and (c > uf) and (uzak <= DIP_1BAR_MAKS_FIBO_USTU_YUZDE) and (DIP_1BAR_RSI_ALT <= rsi <= DIP_1BAR_RSI_UST):
                 return {"yas": "1 BAR ONCE", "fibo_fark": prev["FiboFark"], "uzak": uzak}
     return None
 
@@ -1453,6 +1486,7 @@ def ema_tek_mum(df: pd.DataFrame, idx: int) -> dict:
         (sik <= EMA_MAKS_SIKISMA_YUZDE)
         and (c > eu and pc <= peu)
         and (c > op)
+        and (_mum_kapanis_gucu(row) >= 0.45)
         and (uzak <= EMA_MAKS_KIRILIM_UZAK_YUZDE)
         and (EMA_RSI_ALT <= rsi <= EMA_RSI_UST)
         and (rsi > prsi)
@@ -1472,10 +1506,11 @@ def motor_ema_sikisma(df: pd.DataFrame) -> Optional[dict]:
     prev = ema_tek_mum(df, last_idx - 1)
     if prev["Valid"] and prev["Signal"]:
         row = df.iloc[last_idx]
-        c, eu, rsi, rema = float(row["Close"]), float(row["EMA_UST"]), float(row["RSI14"]), float(row["RSI_EMA"])
-        if all(np.isfinite(v) and v > 0 for v in [c, eu]) and np.isfinite(rsi) and np.isfinite(rema):
+        op, c, eu, rsi, rema = float(row["Open"]), float(row["Close"]), float(row["EMA_UST"]), float(row["RSI14"]), float(row["RSI_EMA"])
+        if all(np.isfinite(v) and v > 0 for v in [op, c, eu]) and np.isfinite(rsi) and np.isfinite(rema):
             uzak = (c - eu) / eu * 100.0
-            if (c > eu) and (uzak <= EMA_1BAR_MAKS_UZAK_YUZDE) and (EMA_1BAR_RSI_ALT <= rsi <= EMA_1BAR_RSI_UST) and (rsi >= rema):
+            devam_mum_ok = (c >= op) or (_mum_kapanis_gucu(row) >= 0.40)
+            if devam_mum_ok and (c > eu) and (uzak <= EMA_1BAR_MAKS_UZAK_YUZDE) and (EMA_1BAR_RSI_ALT <= rsi <= EMA_1BAR_RSI_UST) and (rsi >= rema):
                 return {"yas": "1 BAR ONCE", "sikisma": prev["Sikisma"], "uzak": uzak}
     return None
 
@@ -1625,7 +1660,10 @@ def motor_akilli_dip_uyumsuzluk(df: pd.DataFrame, kapanis_modu: bool = False) ->
         return None
     _, _, _, _, op, c, pc, ph, e9, pe9, rsi, prsi, vol, vsma = vals
 
-    uyum_ok = (l2 < l1 * 0.995) and (r2 >= r1 + DIV_MIN_RSI_ARTIS) and (r1 <= 42.0)
+    ara_high = float(df["High"].iloc[pos1:pos2].max())
+    ara_rsi = float(df["RSI14"].iloc[pos1:pos2].max())
+    ara_tepe_ok = (np.isfinite(ara_high) and ara_high >= max(l1, l2) * 1.02) or (np.isfinite(ara_rsi) and ara_rsi >= r1 + 4.0)
+    uyum_ok = (l2 < l1 * 0.995) and (r2 >= r1 + DIV_MIN_RSI_ARTIS) and (r1 <= 42.0) and ara_tepe_ok
     tetik_ok = (c > op) and ((c > e9 and pc <= pe9) or (c > ph)) and (rsi >= prsi + 1.5) and (rsi <= 58.0)
     kalite_ok = (_mum_kapanis_gucu(row) >= 0.55) and (_efektif_rvol(df, kapanis_modu=kapanis_modu) >= 1.0)
     if uyum_ok and tetik_ok and kalite_ok:
@@ -1653,12 +1691,13 @@ def motor_gunluk_vcp(df_1d: pd.DataFrame, kapanis_modu: bool = False) -> Optiona
     # Huni tipi daralma (bugun haric son 20 / 10 / 5 gun)
     h20, l20 = float(df_1d["High"].iloc[-21:-1].max()), float(df_1d["Low"].iloc[-21:-1].min())
     h10, l10 = float(df_1d["High"].iloc[-11:-1].max()), float(df_1d["Low"].iloc[-11:-1].min())
+    prev_h10 = float(df_1d["High"].iloc[-12:-2].max())
     h5, l5 = float(df_1d["High"].iloc[-6:-1].max()), float(df_1d["Low"].iloc[-6:-1].min())
-    if min(l20, l10, l5, h10) <= 0:
+    if min(l20, l10, l5, h10, prev_h10, h20) <= 0:
         return None
 
-    # Kutu tavan kirilimi kontrolu (hizli on-eleme)
-    if not (c > h10 and pc <= h10):
+    # Kutu tavan kirilimi kontrolu (dunku mum henuz kutu icinde kalmis olmali + tepeye yakin sag taraf sikismasi)
+    if not (c > h10 and pc <= prev_h10 and h10 >= h20 * 0.94):
         return None
     uzak = (c - h10) / h10 * 100.0
     if not (0.0 < uzak <= 5.0):
@@ -1824,6 +1863,13 @@ def check_trend_breakout(df, L, R, include_retest=True, kapanis_modu=False, min_
     if proj_min <= 0:
         return None
 
+    # Ihlal edilmis/eskimis trend cizgisini ele: i2 ile retest penceresi oncesi arasinda cizgi >%3 asilmamis olmali
+    ihlal_son = max(i2 + 1, n - 6)
+    for k in range(i2 + 1, ihlal_son):
+        proj_k = p2 + slope * (k - i2)
+        if proj_k > 0 and closes[k] > proj_k * 1.03:
+            return None
+
     rng = highs[-1] - lows[-1]
     kg = ((closes[-1] - lows[-1]) / rng) if rng > 0 else 0.5
     retest_tepki_ok = (closes[-1] >= opens[-1]) or (kg >= 0.50)
@@ -1842,13 +1888,14 @@ def check_trend_breakout(df, L, R, include_retest=True, kapanis_modu=False, min_
             fresh_rvol_ok = max(r_cur, r_prev) >= min_rvol
         fresh_bk = fresh_bk and fresh_rvol_ok
 
-    # Gercek taze retest: son 5 bar icinde cizgi altindan yeni kirilim yapmis olmali
+    # Gercek taze retest: onceki bar zaten kirilmis olmali (hacimsiz taze kirilimin retest kilifiyla sizmasini engeller)
     yakin_kirilim_var = any(
         closes[k] <= (p2 + slope * (k - i2))
-        for k in range(max(i2 + 1, n - 6), n - 1)
+        for k in range(max(i2 + 1, n - 6), max(i2 + 1, n - 2))
     )
     retest_bk = (
         include_retest
+        and (closes[-2] > prev_proj)
         and (closes[-1] >= proj_min and lows[-1] <= proj_min)
         and retest_tepki_ok
         and yakin_kirilim_var
@@ -2139,10 +2186,16 @@ def main():
     # TV 15dk gecikmeli oldugu icin 10:20 TRT sonrasinda bugunun yeni gunluk barini olusturmaya izin ver
     tv_yeni_bar_izin = (not bugun_tatil) and (dk_now >= 10 * 60 + 20)
     hafta_ici_gecici = (son_islem_gunu.weekday() < 4) or (son_islem_gunu.weekday() == 4 and seans_acik)
-    aktif_4s_saat = 10 if simdi_ist.hour < 14 else 14
+    hedef_4s_saat = 10 if ((seans_acik and simdi_ist.hour < 14) or bugun_yarim) else 14
+    tv_4s_izin = (not seans_acik) or tv_yeni_bar_izin
 
     print("1) XU100 piyasa rejimi ve BIST hisse listesi aliniyor...")
-    xu100_info = xu100_bilgileri_al(son_islem_gunu=son_islem_gunu, tv_yeni_bar_izin=tv_yeni_bar_izin)
+    xu100_info = xu100_bilgileri_al(
+        son_islem_gunu=son_islem_gunu,
+        tv_yeni_bar_izin=tv_yeni_bar_izin,
+        hedef_4s_saat=hedef_4s_saat,
+        tv_4s_izin=tv_4s_izin,
+    )
     xu100_20b = xu100_info["getiri_20b"]
     xu100_fiyat = xu100_info["fiyat"]
     xu100_gunluk = xu100_info["gunluk_yuzde"]
@@ -2189,16 +2242,17 @@ def main():
         df_4h = saatlikten_4s_yap(df_1h_clean)
         if df_4h is not None and not df_4h.empty:
             ok_4h_sayac += 1
-        # 1) Tarih kontrolu: 4S bara TV fiyati SADECE son bar son_islem_gunu ile eslesiyorsa yazilir
+        # 1) Tarih + saat kontrolu: 4S bara TV fiyati SADECE son bar son_islem_gunu VE hedef_4s_saat ile eslesiyorsa yazilir
+        # (14:30'da Yahoo 14:00 barini henuz acmadiysa kapanmis 10:00 bari ezilmez)
         if (
             df_4h is not None
             and not df_4h.empty
             and tv_c is not None
             and tv_c > 0
-            and (not seans_acik or tv_yeni_bar_izin)
+            and tv_4s_izin
         ):
             son_4h = df_4h.index[-1]
-            if son_4h.date() == son_islem_gunu:
+            if son_4h.date() == son_islem_gunu and son_4h.hour == hedef_4s_saat:
                 df_4h.at[son_4h, "Close"] = tv_c
                 if tv_c > df_4h.at[son_4h, "High"]:
                     df_4h.at[son_4h, "High"] = tv_c
@@ -2647,6 +2701,7 @@ def main():
         fiyat_15m_map=fiyat_15m_map,
         tr_time=tr_time,
         simdi_ist=simdi_ist,
+        tv_fiyat_map=tv_fiyat_map,
     )
     print(f"   [TAKIP RADARI] Aktif/Gunluk Izlenen: {len(takip_listesi)} | Yeni Seviye Olayi: {len(takip_olaylari)}")
 
@@ -2884,13 +2939,18 @@ def akilli_top5_sec(
         risk_tl = max(fiyat_canli - stop_fiyat, 0.01)
         rr_orani = round((hedef_fiyat - fiyat_canli) / risk_tl, 2)
 
-        # --- VETO 2: YAKIN 60G DUVAR DİRENCİ + DÜŞÜK R:R ---
-        if direnc_mesafe_pct < 2.0 and rr_orani < 1.5:
+        # --- VETO 2: YAKIN 60G DUVAR DİRENCİ VEYA GENEL MİNİMUM R:R (< 1.35R) ---
+        if (direnc_mesafe_pct < 2.0 and rr_orani < 1.5) or (rr_orani < 1.35):
             veto_sayac["direnc"] += 1
+            v2_sebep = (
+                f"🧱 60G Direnç (+%{direnc_mesafe_pct:.1f} · {rr_orani:.1f}R)"
+                if (direnc_mesafe_pct < 2.0 and rr_orani < 1.5)
+                else f"⚖️ Düşük R:R ({rr_orani:.1f}R<1.35R)"
+            )
             veto_adaylar.append({
                 "SEMBOL": sym, "SKOR": 0, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
                 "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
-                "SEBEP": f"🧱 60G Direnç (+%{direnc_mesafe_pct:.1f} · {rr_orani:.1f}R)",
+                "SEBEP": v2_sebep,
             })
             continue
 
@@ -3565,9 +3625,16 @@ def build_full_html(
         f_txt = f"{lv['fiyat']:,.0f}".replace(",", ".") if endeks_mi else f"{lv['fiyat']:.2f}"
         return f"<b>{f_txt}</b> <span class='sr-sub'>({lv['pct']:+.1f}% · {lv['kaynak']})</span>"
 
+    def _kisa_zaman(z_str: str) -> str:
+        if not z_str:
+            return ""
+        if len(z_str) >= 16 and z_str[:10] != tr_time[:10]:
+            return f"{z_str[:5]} {z_str[-5:]}"
+        return z_str[-5:]
+
     def fiyat_15m_html(sym: str, tarama_fiyat: float, tarama_saat: str = "") -> str:
         f15 = fiyat_15m_map.get(sym)
-        saat_kisa = tarama_saat[-5:] if tarama_saat else ""
+        saat_kisa = _kisa_zaman(tarama_saat)
         saat_h = f" <span class='sub-t' title='Tarama: {tarama_saat}'>{saat_kisa}</span>" if saat_kisa else ""
         f_canli = f15["fiyat"] if (f15 and f15.get("fiyat")) else tarama_fiyat
         gp = f15.get("gunluk_pct") if f15 else None
@@ -3929,10 +3996,6 @@ def build_full_html(
             )
             rsi_txt = f"{it['RSI']:.1f}" if isinstance(it["RSI"], (int, float)) else "—"
             gp = it.get("GUNLUK_PCT")
-            gp_badge = (
-                f'<span class="{"dist-pos" if gp >= 0 else "dist-neg"}" style="font-size:12.5px;">{gp:+.2f}%</span>'
-                if gp is not None else ""
-            )
             f15_t5 = fiyat_15m_map.get(it["SEMBOL"])
             kyn_t5 = f15_t5.get("kaynak", "TV") if f15_t5 else "TV"
             s15_tip = (
@@ -3964,7 +4027,7 @@ def build_full_html(
                   {make_tv_link(it['SEMBOL'], 'D', 't5-sym')}
                   {sektor_etiket(it['SEMBOL'])}
                   {yeni_rozet(it['SEMBOL'])}
-                  <span class="t5-first" title="Tarama zamanı: {it['MUM']}">Tarama ({it['MUM'][-5:]}): <b class="mono">{ilk_f:.2f} ₺</b></span>
+                  <span class="t5-first" title="Tarama zamanı: {it['MUM']}">Tarama ({_kisa_zaman(it['MUM'])}): <b class="mono">{ilk_f:.2f} ₺</b></span>
                   <span class="t5-price mono" title="{s15_tip}">Güncel: {it['FIYAT']:.2f} ₺{ilk_fark_html}</span>
                   <span class="badge b-gold">{it['DERECE']}</span>
                   <span class="badge b-dip">{it['SETUP_TIP']}</span>
@@ -4912,8 +4975,11 @@ def _gs_sekmeye_yaz(ws, kayitlar: list, sep: str, ustune_yaz: bool = False) -> t
         st_liste = it["STRATEJILER"]
 
         if AYNI_GUN_TEKRAR_EKLEME and (gun_k, s) in mevcut_gun_harita:
+            # TOP 5 (ustune_yaz=True): Ayni gun ilk kaydin giris fiyati (D) ile stop/hedefi (C) celismesin diye kilitli tut
+            if ustune_yaz:
+                continue
             eski = mevcut_gun_harita[(gun_k, s)]
-            yeni_st = " + ".join(st_liste) if ustune_yaz else _gs_strateji_birlestir(eski["strateji"], st_liste)
+            yeni_st = _gs_strateji_birlestir(eski["strateji"], st_liste)
             if yeni_st != eski["strateji"]:
                 guncelle_c.append({"range": f"C{eski['satir']}", "values": [[yeni_st]]})
                 eski["strateji"] = yeni_st
@@ -5310,7 +5376,13 @@ def telegram_bildirim_gonder(
     tam_ozet_modu = kapanis_ozeti_gonder or yeni_kanal_ozet
 
     # Aday tg_state sozlugunu hazirla (basarisiz HTTP gonderiminde prev_tg_state korunur!)
+    # Gun ici flip-flop korumasi: ayni gun bildirilmis TG_TOP5/TG_DK1H/TG_ORTAK kayitlari gun sonuna kadar korunur
+    bugun_str = simdi_ist.strftime("%d.%m.%Y")
     aday_tg_state = {}
+    for k, v in prev_tg_state.items():
+        if k.startswith(("TG_TOP5:", "TG_DK1H:", "TG_ORTAK:")) and isinstance(v, dict):
+            if str(v.get("saat", "")).startswith(bugun_str):
+                aday_tg_state[k] = v
     for it in top5_list:
         s = it["SEMBOL"]
         k = f"TG_TOP5:{s}"

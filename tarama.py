@@ -1140,7 +1140,7 @@ def _rsi_pozitif_uyumsuzluk_bul(df: pd.DataFrame):
     # Dusen bicaga puan vermemek icin RSI yukari donus teyidi + dipten asiri uzaklasmamis olma sarti aranir
     dipten_uzak_pct = (c_now - l2) / l2 * 100.0
     donus_teyit = (r_now > r_prev) and (c_now >= o_now or r_now >= r2 + 1.0) and (dipten_uzak_pct <= 8.0) and (r_now <= 60.0)
-    if (l2 < l1 * 0.995) and (r2 >= r1 + 2.5) and (r1 <= 45.0) and ara_tepe_ok and donus_teyit:
+    if (l2 < l1 * 0.995) and (r2 >= r1 + DIV_MIN_RSI_ARTIS) and (r1 <= 45.0) and ara_tepe_ok and donus_teyit:
         return True, f"{r1:.0f}→{r2:.0f}"
     return False, ""
 
@@ -2153,7 +2153,7 @@ def main():
     # TV 15dk gecikmeli oldugu icin 10:20 TRT sonrasinda bugunun yeni gunluk barini olusturmaya izin ver
     tv_yeni_bar_izin = (not bugun_tatil) and (dk_now >= 10 * 60 + 20)
     hafta_ici_gecici = (son_islem_gunu.weekday() < 4) or (son_islem_gunu.weekday() == 4 and seans_acik)
-    hedef_4s_saat = 10 if ((seans_acik and simdi_ist.hour < 14) or bugun_yarim) else 14
+    hedef_4s_saat = 10 if ((seans_acik and dk_now < 14 * 60 + 16) or bugun_yarim) else 14
     tv_4s_izin = (not seans_acik) or tv_yeni_bar_izin
 
     print("1) XU100 piyasa rejimi ve BIST hisse listesi aliniyor...")
@@ -3614,7 +3614,7 @@ def build_full_html(
         if gp is not None:
             gp_r = round(float(gp), 2)
             gp_cls = "dist-pos" if gp_r > 0 else ("dist-neg" if gp_r < 0 else "dist-flat")
-            pct_html = f' <span class="{gp_cls}">({gp_r:+.2f}%)</span>'
+            pct_html = f' <span class="{gp_cls}">(Gün: {gp_r:+.2f}%)</span>'
         return (
             f"<span class='mono' title='Tarama zamanı: {tarama_saat}'>{tarama_fiyat:.2f} ₺</span>{saat_h}"
             f"<div class='sub' title='{g_tip}'>Güncel: <span class='mono' style='color:#e4e4e7;'>{f_canli:.2f} ₺</span>{pct_html}</div>"
@@ -3976,7 +3976,7 @@ def build_full_html(
             if gp is not None:
                 fk_t5 = round(float(gp), 2)
                 fk_t5_cls = "dist-pos" if fk_t5 > 0 else ("dist-neg" if fk_t5 < 0 else "dist-flat")
-                ilk_fark_html = f' <span class="{fk_t5_cls}">({fk_t5:+.2f}%)</span>'
+                ilk_fark_html = f' <span class="{fk_t5_cls}">(Gün: {fk_t5:+.2f}%)</span>'
             sr_t5 = it.get("SR", {})
             t5_sr_html = ""
             if sr_t5.get("d1") and sr_t5.get("r1"):
@@ -4064,7 +4064,7 @@ def build_full_html(
             if tk_gp is not None:
                 tk_gp_r = round(float(tk_gp), 2)
                 tk_gp_cls = "dist-pos" if tk_gp_r > 0 else ("dist-neg" if tk_gp_r < 0 else "dist-flat")
-                tk_gp_html = f' <span class="{tk_gp_cls}">({tk_gp_r:+.2f}%)</span>'
+                tk_gp_html = f' <span class="{tk_gp_cls}">(Gün: {tk_gp_r:+.2f}%)</span>'
             tk_rows += f"""
             <tr data-sym="{t_sym}">
               <td>{make_tv_link(t_sym)} {sektor_etiket(t_sym)}<div class="sub">{tk.get('setup_tip', '')}</div></td>
@@ -4840,7 +4840,7 @@ def _gs_kayit_saati_mi(simdi_ist: datetime) -> bool:
     dk = simdi_ist.hour * 60 + simdi_ist.minute
     if _bist_yarim_gun_mu(simdi_ist.date()):
         return (12 * 60 + 45) <= dk <= (13 * 60 + 45)
-    oglen_kapanis = (14 * 60) <= dk <= (14 * 60 + 50)
+    oglen_kapanis = (14 * 60 + 16) <= dk <= (14 * 60 + 50)
     aksam_kapanis = (18 * 60 + 15) <= dk <= (19 * 60 + 30)
     return oglen_kapanis or aksam_kapanis
 
@@ -5326,7 +5326,7 @@ def telegram_bildirim_gonder(
             if (12 * 60 + 45) <= dk <= (13 * 60 + 45):
                 ozet_etiket = f"{gun_str}_12"
         else:
-            if (14 * 60) <= dk <= (14 * 60 + 50):
+            if (14 * 60 + 16) <= dk <= (14 * 60 + 50):
                 ozet_etiket = f"{gun_str}_14"
             elif (18 * 60 + 15) <= dk <= (19 * 60 + 30):
                 ozet_etiket = f"{gun_str}_18"
@@ -5396,7 +5396,7 @@ def telegram_bildirim_gonder(
         f_canli = f15["fiyat"] if (f15 and f15.get("fiyat")) else tarama_f
         saat_k = _tg_kisa_zaman(tarama_saat)
         gp = f15.get("gunluk_pct") if f15 else None
-        fk_txt = f" ({float(gp):+.2f}%)" if gp is not None else ""
+        fk_txt = f" (Gün: {float(gp):+.2f}%)" if gp is not None else ""
         return f"Tarama ({saat_k}): {tarama_f:.2f} ₺ · Güncel: <b>{f_canli:.2f} ₺</b>{fk_txt}"
 
     xu_f = xu100_info.get("fiyat")
@@ -5455,7 +5455,7 @@ def telegram_bildirim_gonder(
                 r1_txt = f"{sr['r1']['fiyat']:.2f}" if sr.get("r1") else "—"
                 tv_url = f"https://tr.tradingview.com/chart/?symbol=BIST:{sym}&interval=D"
                 gp_t5 = it.get("GUNLUK_PCT")
-                fk_t5 = f" ({float(gp_t5):+.2f}%)" if gp_t5 is not None else ""
+                fk_t5 = f" (Gün: {float(gp_t5):+.2f}%)" if gp_t5 is not None else ""
                 satirlar.append(
                     f"<b>#{idx_t} <a href=\"{tv_url}\">{sym}</a></b> — <b>{it['SKOR']}/100</b> · {_tg_html_temizle(it['SETUP_TIP'])}\n"
                     f"💰 Tarama ({_tg_kisa_zaman(it['MUM'])}): {it['TARAMA_FIYATI']:.2f} ₺ · Güncel: <b>{it['FIYAT']:.2f} ₺</b>{fk_t5}\n"

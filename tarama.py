@@ -1830,7 +1830,7 @@ def motor_gunluk_uclu_uyanis(df_1d: pd.DataFrame, kapanis_modu: bool = False) ->
 # 7) DÜŞEN KIRILIMI (FATHERPRO) & TD SEQUENTIAL (PINE v5 BİREBİR)
 # =====================================================================
 
-def check_trend_breakout(df, L, R, include_retest=True, kapanis_modu=False, min_rvol=0.0, log_scale=False):
+def check_trend_breakout(df, L, R, include_retest=True):
     if df is None or df.empty:
         return None
     n = len(df)
@@ -1840,8 +1840,6 @@ def check_trend_breakout(df, L, R, include_retest=True, kapanis_modu=False, min_
     highs = df["High"].values.astype(float)
     lows = df["Low"].values.astype(float)
     closes = df["Close"].values.astype(float)
-    if log_scale and (np.any(~np.isfinite(highs)) or np.any(highs <= 0)):
-        return None
 
     pivots_h = []
     for idx in range(L, n - R):
@@ -1860,22 +1858,13 @@ def check_trend_breakout(df, L, R, include_retest=True, kapanis_modu=False, min_
     if i2 == i1 or p2 >= p1:
         return None
 
-    if log_scale:
-        if p1 <= 0 or p2 <= 0:
-            return None
-        lp1, lp2 = float(np.log(p1)), float(np.log(p2))
-        slope = (lp2 - lp1) / (i2 - i1)
-        proj_log = lp2 + slope * ((n - 1) - i2)
-        proj_min = float(np.exp(proj_log))
-        prev_proj = float(np.exp(proj_log - slope))
-    else:
-        slope = (p2 - p1) / (i2 - i1)
-        proj_min = p2 + slope * ((n - 1) - i2)
-        prev_proj = proj_min - slope
+    slope = (p2 - p1) / (i2 - i1)
+    proj_min = p2 + slope * ((n - 1) - i2)
+    prev_proj = proj_min - slope
     if not np.isfinite(proj_min) or proj_min <= 0 or not np.isfinite(prev_proj) or prev_proj <= 0:
         return None
 
-    # Orijinal FatherPro dusen kirilimi mantigi: taze kirilim + retest (ek hacim/ihlal kisitlamasi yok)
+    # Orijinal FatherPro dusen kirilimi mantigi: taze kirilim + retest (lineer olcek)
     fresh_bk = (closes[-1] > proj_min and closes[-2] <= prev_proj)
     retest_bk = include_retest and (closes[-1] >= proj_min and lows[-1] <= proj_min)
 
@@ -2479,20 +2468,20 @@ def main():
 
         # --- PANEL 2: DÜŞEN KIRILIMI (1S, 4S, 1G, 1H) ---
         if df_1h_clean is not None:
-            r1 = check_trend_breakout(df_1h_clean, 55, 21, include_retest=INCLUDE_RETEST, kapanis_modu=kapanis_modu)
+            r1 = check_trend_breakout(df_1h_clean, 55, 21, include_retest=INCLUDE_RETEST)
             if r1:
                 dk_results["1S"].append({"Hisse": sym, "Fiyat": r1[0], "Uzaklık": r1[1]})
                 dk_multi[sym].append("1S")
 
         if df_4h is not None:
-            r4 = check_trend_breakout(df_4h, 55, 21, include_retest=INCLUDE_RETEST, kapanis_modu=kapanis_modu)
+            r4 = check_trend_breakout(df_4h, 55, 21, include_retest=INCLUDE_RETEST)
             if r4:
                 dk_results["4S"].append({"Hisse": sym, "Fiyat": r4[0], "Uzaklık": r4[1]})
                 dk_multi[sym].append("4S")
 
         df_1w = None
         if df_1d is not None:
-            rd = check_trend_breakout(df_1d, 34, 13, include_retest=INCLUDE_RETEST, kapanis_modu=kapanis_modu)
+            rd = check_trend_breakout(df_1d, 34, 13, include_retest=INCLUDE_RETEST)
             if rd:
                 dk_results["GÜNLÜK"].append({"Hisse": sym, "Fiyat": rd[0], "Uzaklık": rd[1]})
                 dk_multi[sym].append("GÜNLÜK")
@@ -2501,22 +2490,9 @@ def main():
             if "Volume" in df_1d.columns:
                 w_agg["Volume"] = "sum"
             df_1w = df_1d.resample("W-FRI").agg(w_agg).dropna(subset=["Open", "High", "Low", "Close"])
-            rw_log = check_trend_breakout(df_1w, 5, 2, include_retest=INCLUDE_RETEST, log_scale=True)
-            rw_lin = check_trend_breakout(df_1w, 5, 2, include_retest=INCLUDE_RETEST, log_scale=False)
-            if rw_log and rw_lin:
-                rw = min((rw_log, rw_lin), key=lambda x: abs(x[1]))
-                olcek_etiket = "LOG+LIN"
-            elif rw_log:
-                rw = rw_log
-                olcek_etiket = "LOG"
-            elif rw_lin:
-                rw = rw_lin
-                olcek_etiket = "LIN"
-            else:
-                rw = None
-                olcek_etiket = ""
+            rw = check_trend_breakout(df_1w, 5, 2, include_retest=INCLUDE_RETEST)
             if rw:
-                dk_results["HAFTALIK"].append({"Hisse": sym, "Fiyat": rw[0], "Uzaklık": rw[1], "Ölçek": olcek_etiket})
+                dk_results["HAFTALIK"].append({"Hisse": sym, "Fiyat": rw[0], "Uzaklık": rw[1]})
                 dk_multi[sym].append("HAFTALIK")
 
         # --- PANEL 3: TD SEQUENTIAL (GÜNLÜK & HAFTALIK) ---
@@ -3870,17 +3846,8 @@ def build_full_html(
         if not items_sorted:
             rhtml = '<tr><td colspan="3" class="empty-row">Kırılım bulunamadı</td></tr>'
         else:
-            def _olcek_badge(olcek: str) -> str:
-                if not olcek:
-                    return ""
-                if olcek == "LOG+LIN":
-                    return ' <span class="badge b-gold" style="font-size:9px;padding:1px 5px;vertical-align:middle;">LOG+LIN</span>'
-                if olcek == "LOG":
-                    return ' <span class="badge b-dip" style="font-size:9px;padding:1px 5px;vertical-align:middle;">LOG</span>'
-                return ' <span class="badge" style="font-size:9px;padding:1px 5px;vertical-align:middle;background:rgba(148,163,184,0.14);color:#cbd5e1;border:1px solid rgba(148,163,184,0.3);">LIN</span>'
-
             rhtml = "".join([
-                f'<tr data-sym="{it["Hisse"]}"><td>{make_tv_link(it["Hisse"], tv_tf)}{" 🔥" if len(dk_multi[it["Hisse"]])>=2 else ""}{_olcek_badge(it.get("Ölçek", ""))}{yeni_rozet(it["Hisse"])}</td>'
+                f'<tr data-sym="{it["Hisse"]}"><td>{make_tv_link(it["Hisse"], tv_tf)}{" 🔥" if len(dk_multi[it["Hisse"]])>=2 else ""}{yeni_rozet(it["Hisse"])}</td>'
                 f'<td class="num">{fiyat_15m_html(it["Hisse"], it["Fiyat"], it.get("İlk Tespit", tr_time))}</td>'
                 f'<td class="num {"dist-pos" if it["Uzaklık"]>=0 else "dist-neg"}">{it["Uzaklık"]:+.2f}%</td></tr>'
                 for it in items_sorted
@@ -5518,9 +5485,8 @@ def telegram_bildirim_gonder(
         for it in goster_dk1h_s[:20]:
             sym = it["Hisse"]
             tv_url = f"https://tr.tradingview.com/chart/?symbol=BIST:{sym}&interval=D"
-            olcek_tg = f" <b>[{it['Ölçek']}]</b>" if it.get("Ölçek") else ""
             satirlar.append(
-                f"• <b><a href=\"{tv_url}\">{sym}</a></b>{olcek_tg} (Uzaklık: <b>{it['Uzaklık']:+.2f}%</b>) — {_fiyat_ozet(sym, float(it['Fiyat']), str(it.get('İlk Tespit', tr_time)))}"
+                f"• <b><a href=\"{tv_url}\">{sym}</a></b> (Uzaklık: <b>{it['Uzaklık']:+.2f}%</b>) — {_fiyat_ozet(sym, float(it['Fiyat']), str(it.get('İlk Tespit', tr_time)))}"
             )
 
     # 4) ORTAK ÇIKANLAR (2+ BAĞIMSIZ STRATEJİ AİLESİ)

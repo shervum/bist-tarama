@@ -2,10 +2,11 @@ name: FATHERPRO 30 Dakikalık Otomatik Tarama
 
 on:
   schedule:
-    # Pazartesi-Cuma, 10:05 - 17:35 TRT arasi her 30 dakikada bir (07:05 - 14:35 UTC)
-    - cron: '5,35 7-14 * * 1-5'
-    # Pazartesi-Cuma, 18:15 TRT karanlik oda sonrasi kapanis taramasi (15:15 UTC)
-    - cron: '15 15 * * 1-5'
+    # Pazartesi-Cuma, 10:17 - 17:47 TRT arasi her 30 dk (07:17 - 14:47 UTC)
+    # Yoğun :00/:05/:30/:35 dakikalari yerine off-peak (17,47) secilerek ilk taramanin ~10:30 TRT civari bitmesi hedeflenir
+    - cron: '17,47 7-14 * * 1-5'
+    # Pazartesi-Cuma, 18:11 TRT karanlik oda sonrasi kapanis taramasi (15:11 UTC)
+    - cron: '11 15 * * 1-5'
   workflow_dispatch:
 
 permissions:

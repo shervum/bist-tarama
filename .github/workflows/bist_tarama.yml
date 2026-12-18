@@ -5,8 +5,8 @@ on:
     # Pazartesi-Cuma, 10:17 - 17:47 TRT arasi her 30 dk (07:17 - 14:47 UTC)
     # Yoğun :00/:05/:30/:35 dakikalari yerine off-peak (17,47) secilerek ilk taramanin ~10:30 TRT civari bitmesi hedeflenir
     - cron: '17,47 7-14 * * 1-5'
-    # Pazartesi-Cuma, 18:13 TRT tetiklenir -> tarama.py 18:15 TRT'de resmi karanlik oda kapanis fiyatlariyla son taramayi yapar
-    - cron: '13 15 * * 1-5'
+    # Pazartesi-Cuma, 18:24 TRT tetiklenir -> tarama.py 18:27 TRT'de (18:10 karanlik oda + 15 dk TV gecikmesi sonrasi) resmi kapanis taramasini yapar
+    - cron: '24 15 * * 1-5'
   workflow_dispatch:
 
 permissions:
@@ -21,6 +21,8 @@ concurrency:
 jobs:
   tara:
     runs-on: ubuntu-latest
+    outputs:
+      has_site: ${{ steps.site_check.outputs.has_site }}
 
     steps:
       - name: Depoyu indir
@@ -74,16 +76,28 @@ jobs:
             echo "Son commit ${DIFF_DAYS} gun once, aktiflik commit'i gerekmiyor."
           fi
 
+      - name: Site çıktısı kontrolü (tatil erken çıkışı için)
+        id: site_check
+        run: |
+          if [ -f "_site/index.html" ]; then
+            echo "has_site=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_site=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: GitHub Pages yapılandır
+        if: steps.site_check.outputs.has_site == 'true'
         uses: actions/configure-pages@v5
 
       - name: Web panelini paketle
+        if: steps.site_check.outputs.has_site == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: '_site'
 
   yayinla:
     needs: tara
+    if: needs.tara.outputs.has_site == 'true'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

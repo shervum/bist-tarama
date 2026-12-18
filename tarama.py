@@ -647,6 +647,7 @@ def top5_takip_guncelle(
         elif mevcut.get("durum") == "AKTİF":
             mevcut["top5_aktif"] = True
             mevcut["skor"] = int(it["SKOR"])
+            mevcut["setup_tip"] = it["SETUP_TIP"]
 
     for sym, rec in wl.items():
         if sym not in aktif_top5_set:
@@ -1102,8 +1103,9 @@ def _rsi_pozitif_uyumsuzluk_bul(df: pd.DataFrame):
     c_now, o_now = float(df.iloc[-1]["Close"]), float(df.iloc[-1]["Open"])
     if not all(np.isfinite(v) for v in [l1, l2, r1, r2, r_now, r_prev, c_now, o_now]) or min(l1, l2) <= 0:
         return False, ""
-    # Dusen bicaga puan vermemek icin RSI yukari donus teyidi aranir
-    donus_teyit = (r_now > r_prev) and (c_now >= o_now or r_now >= r2 + 1.0)
+    # Dusen bicaga puan vermemek icin RSI yukari donus teyidi + dipten asiri uzaklasmamis olma sarti aranir
+    dipten_uzak_pct = (c_now - l2) / l2 * 100.0
+    donus_teyit = (r_now > r_prev) and (c_now >= o_now or r_now >= r2 + 1.0) and (dipten_uzak_pct <= 8.0) and (r_now <= 60.0)
     if (l2 < l1 * 0.995) and (r2 >= r1 + 2.5) and (r1 <= 45.0) and donus_teyit:
         return True, f"{r1:.0f}→{r2:.0f}"
     return False, ""
@@ -3964,8 +3966,8 @@ def build_full_html(
                   {yeni_rozet(it['SEMBOL'])}
                   <span class="t5-first" title="Tarama zamanı: {it['MUM']}">Tarama ({it['MUM'][-5:]}): <b class="mono">{ilk_f:.2f} ₺</b></span>
                   <span class="t5-price mono" title="{s15_tip}">Güncel: {it['FIYAT']:.2f} ₺{ilk_fark_html}</span>
-                  <span class="badge b-dip">{it['SETUP_TIP']}</span>
                   <span class="badge b-gold">{it['DERECE']}</span>
+                  <span class="badge b-dip">{it['SETUP_TIP']}</span>
                   {div_pill}
                 </div>
                 <div class="t5-score" style="border-color:{sk_clr};color:{sk_clr};">

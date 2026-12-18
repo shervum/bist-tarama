@@ -74,6 +74,9 @@ EMA_1BAR_RSI_UST = 70.0
 
 # --- KARMA TARAMA (4S) & GLOBAL FILTRELER ---
 MAKS_AYLIK_GETIRI_YUZDE = 30.0   # Son 1 ayda (21 islem gunu) %30+ yukselenler HICBIR taramada cikmaz
+MIN_GUNLUK_ORT_HACIM_TL = 5_000_000  # Tum taramalar icin ortak likidite tabani (20 gun ort. gunluk ciro >= 5M TL)
+TOP5_MIN_SKOR = 65               # Top 5 kalite baraji (65 alti zayif hisseler Top 5'e giremez)
+TOP5_SEKTOR_MAX = 2              # Top 5 portfoy cesitlendirmesi: ayni sektorden en fazla 2 hisse
 KARMA_MIN_4H_HACIM_TL = 3_000_000  # Karma Tarama icin min 4 saatlik hacim (3M TL)
 PB_MAKS_EMA21_UZAK_YUZDE = 3.0
 SQZ_MIN_HACIM_ORANI = 1.30
@@ -1045,7 +1048,7 @@ def xu100_bilgileri_al(son_islem_gunu=None, tv_yeni_bar_izin: bool = False):
                 else:
                     info["rejim"] = "🔴 ZAYIF (SAVUNMA)"
                     info["rejim_kod"] = "ZAYIF"
-                    info["tavsiye"] = "Endeks teknik baskı altında; Top 5 otomatik Temkin Modunda (sadece RS ≥ +%4 ve Skor ≥ 75 ayrışanlar listelenir)."
+                    info["tavsiye"] = "Endeks teknik baskı altında; Top 5 Dengeli Savunma Modunda (RS ≥ +%3 & Skor ≥ 70 veya RS ≥ +%1.5 & Skor ≥ 78 pozitif ayrışanlar listelenir)."
         except Exception:
             pass
     return info
@@ -1077,7 +1080,7 @@ def hesapla_tillson_t3(df: pd.DataFrame, length: int = 5, vfactor: float = 0.7) 
 
 
 def _rsi_pozitif_uyumsuzluk_bul(df: pd.DataFrame):
-    """Son 35 barda fiyat daha dusuk dip yaparken RSI daha yuksek dip yapti mi kontrol eder."""
+    """Son 35 barda fiyat daha dusuk dip yaparken RSI daha yuksek dip yapip yukari dondu mu kontrol eder."""
     if df is None or len(df) < 40:
         return False, ""
     last_idx = len(df) - 1
@@ -1095,9 +1098,13 @@ def _rsi_pozitif_uyumsuzluk_bul(df: pd.DataFrame):
         return False, ""
     l1, l2 = float(df.iloc[pos1]["Low"]), float(df.iloc[pos2]["Low"])
     r1, r2 = float(df.iloc[pos1]["RSI14"]), float(df.iloc[pos2]["RSI14"])
-    if not all(np.isfinite(v) for v in [l1, l2, r1, r2]) or min(l1, l2) <= 0:
+    r_now, r_prev = float(df.iloc[-1]["RSI14"]), float(df.iloc[-2]["RSI14"])
+    c_now, o_now = float(df.iloc[-1]["Close"]), float(df.iloc[-1]["Open"])
+    if not all(np.isfinite(v) for v in [l1, l2, r1, r2, r_now, r_prev, c_now, o_now]) or min(l1, l2) <= 0:
         return False, ""
-    if (l2 < l1 * 0.995) and (r2 >= r1 + 2.5) and (r1 <= 45.0):
+    # Dusen bicaga puan vermemek icin RSI yukari donus teyidi aranir
+    donus_teyit = (r_now > r_prev) and (c_now >= o_now or r_now >= r2 + 1.0)
+    if (l2 < l1 * 0.995) and (r2 >= r1 + 2.5) and (r1 <= 45.0) and donus_teyit:
         return True, f"{r1:.0f}→{r2:.0f}"
     return False, ""
 
@@ -1388,7 +1395,7 @@ def dip_tek_mum(df: pd.DataFrame, idx: int) -> dict:
         vs = float(row["VolSMA"])
         hacim_ok = np.isfinite(vs) and vs > 0 and float(row["Volume"]) >= vs * ANA_HACIM_CARPANI
 
-    mum_ok = (close > op) or (_mum_kapanis_gucu(row) >= 0.45)
+    mum_ok = (close >= op) and (_mum_kapanis_gucu(row) >= 0.45)
 
     sinyal = (
         (fibo_fark <= DIP_MAKS_FIBO_FARK_YUZDE)
@@ -1492,14 +1499,19 @@ def _mum_kapanis_gucu(row) -> float:
     return (c - lo) / (hi - lo)
 
 
-def _efektif_rvol(df: pd.DataFrame) -> float:
-    """Seans ici yarim-mum hacim korlugunu onlemek icin guncel ve tamamlanmis onceki bar RVOL'unun buyugunu dondurur."""
+def _efektif_rvol(df: pd.DataFrame, kapanis_modu: bool = False) -> float:
+    """
+    Kapanis taramasinda (tamamlanmis bar) yalnizca son barin gercek RVOL'unu kullanir.
+    Seans ici yarim-mumda hacim korlugunu onlemek icin son ve onceki bar RVOL'unun buyugunu dondurur.
+    """
     r_cur = 0.0
     r_prev = 0.0
     if len(df) >= 1:
         v0, s0 = float(df["Volume"].iloc[-1]), float(df["VolSMA"].iloc[-1])
         if np.isfinite(v0) and np.isfinite(s0) and s0 > 0:
             r_cur = v0 / s0
+    if kapanis_modu:
+        return r_cur
     if len(df) >= 2:
         v1, s1 = float(df["Volume"].iloc[-2]), float(df["VolSMA"].iloc[-2])
         if np.isfinite(v1) and np.isfinite(s1) and s1 > 0:
@@ -1507,7 +1519,7 @@ def _efektif_rvol(df: pd.DataFrame) -> float:
     return max(r_cur, r_prev)
 
 
-def motor_trend_pullback(df: pd.DataFrame) -> Optional[dict]:
+def motor_trend_pullback(df: pd.DataFrame, kapanis_modu: bool = False) -> Optional[dict]:
     if len(df) < 60:
         return None
     row, prev = df.iloc[-1], df.iloc[-2]
@@ -1528,14 +1540,14 @@ def motor_trend_pullback(df: pd.DataFrame) -> Optional[dict]:
     destek_temas = (son3_low <= e21 * 1.015) and (son3_low >= e55 * 0.99)
     tepki_ok = (c > op) and (c > e21) and ((pc <= pe21 * 1.015) or (lo <= e21 * 1.01))
     kapanis_gucu_ok = _mum_kapanis_gucu(row) >= 0.55
-    hacim_ok = _efektif_rvol(df) >= 0.80
+    hacim_ok = _efektif_rvol(df, kapanis_modu=kapanis_modu) >= 0.80
     uzak = (c - e21) / e21 * 100.0
     if trend_ok and destek_temas and tepki_ok and kapanis_gucu_ok and hacim_ok and (0.0 < uzak <= PB_MAKS_EMA21_UZAK_YUZDE) and (45.0 <= rsi <= 65.0) and (rsi > prsi):
         return {"seviye": f"EMA21: {e21:.2f}", "not": f"Güçlü destek tepkisi · +%{uzak:.1f}"}
     return None
 
 
-def motor_ttm_squeeze(df: pd.DataFrame) -> Optional[dict]:
+def motor_ttm_squeeze(df: pd.DataFrame, kapanis_modu: bool = False) -> Optional[dict]:
     if len(df) < 60:
         return None
     row, prev = df.iloc[-1], df.iloc[-2]
@@ -1549,7 +1561,7 @@ def motor_ttm_squeeze(df: pd.DataFrame) -> Optional[dict]:
     op, c, sma20, bb_ust, mom, pmom, vol, vsma, e21, e55, rsi = vals
 
     sqz_n = int(df["SQZ_ON"].iloc[-5:].sum())
-    hx = _efektif_rvol(df)
+    hx = _efektif_rvol(df, kapanis_modu=kapanis_modu)
     yapi_ok = (c > e21) and (e21 >= e55 * 0.98) and (50.0 <= rsi <= 68.0) and (_mum_kapanis_gucu(row) >= 0.60)
     if sqz_n >= 2 and yapi_ok and (mom > 0 and mom > pmom) and (c > op and c > sma20 and c >= (sma20 + bb_ust) / 2.0 and c <= bb_ust * 1.03) and hx >= SQZ_MIN_HACIM_ORANI:
         durum = "FIRE" if not bool(row["SQZ_ON"]) else "SIKIŞIK ATAK"
@@ -1557,7 +1569,7 @@ def motor_ttm_squeeze(df: pd.DataFrame) -> Optional[dict]:
     return None
 
 
-def motor_lider_rs(df: pd.DataFrame, xu100_getiri_20: float) -> Optional[dict]:
+def motor_lider_rs(df: pd.DataFrame, xu100_getiri_20: float, kapanis_modu: bool = False) -> Optional[dict]:
     if len(df) < max(RS_DIRENC_PERIYOT + 5, 60):
         return None
     row, prev = df.iloc[-1], df.iloc[-2]
@@ -1574,14 +1586,14 @@ def motor_lider_rs(df: pd.DataFrame, xu100_getiri_20: float) -> Optional[dict]:
 
     rs_fark = ((c / c_20_once - 1.0) * 100.0) - xu100_getiri_20
     uzak = (c - prev_hh) / prev_hh * 100.0
-    hx = _efektif_rvol(df)
+    hx = _efektif_rvol(df, kapanis_modu=kapanis_modu)
     kalite_ok = (rsi <= 72.0) and (_mum_kapanis_gucu(row) >= 0.60)
     if kalite_ok and (c > prev_hh and pc <= prev_hh and 0.0 < uzak <= 4.0) and (c > op and c > e21 > e55) and hx >= RS_MIN_HACIM_ORANI and rs_fark >= RS_MIN_XU100_FARK:
         return {"seviye": f"Direnç: {prev_hh:.2f}", "not": f"{RS_DIRENC_PERIYOT}B Zirve +%{uzak:.1f} · XU100 +{rs_fark:.1f}%"}
     return None
 
 
-def motor_akilli_dip_uyumsuzluk(df: pd.DataFrame) -> Optional[dict]:
+def motor_akilli_dip_uyumsuzluk(df: pd.DataFrame, kapanis_modu: bool = False) -> Optional[dict]:
     if len(df) < 42:
         return None
     last_idx = len(df) - 1
@@ -1613,13 +1625,13 @@ def motor_akilli_dip_uyumsuzluk(df: pd.DataFrame) -> Optional[dict]:
 
     uyum_ok = (l2 < l1 * 0.995) and (r2 >= r1 + DIV_MIN_RSI_ARTIS) and (r1 <= 42.0)
     tetik_ok = (c > op) and ((c > e9 and pc <= pe9) or (c > ph)) and (rsi >= prsi + 1.5) and (rsi <= 58.0)
-    kalite_ok = (_mum_kapanis_gucu(row) >= 0.55) and (_efektif_rvol(df) >= 1.0)
+    kalite_ok = (_mum_kapanis_gucu(row) >= 0.55) and (_efektif_rvol(df, kapanis_modu=kapanis_modu) >= 1.0)
     if uyum_ok and tetik_ok and kalite_ok:
         return {"seviye": f"Dip2: {l2:.2f}", "not": f"RSI Dip {r1:.0f}→{r2:.0f} · Hacimli dönüş"}
     return None
 
 
-def motor_gunluk_vcp(df_1d: pd.DataFrame) -> Optional[dict]:
+def motor_gunluk_vcp(df_1d: pd.DataFrame, kapanis_modu: bool = False) -> Optional[dict]:
     """
     2) GÜNLÜK VCP — HUNİ TİPİ VOLATİLİTE DARALMASI (MARK MINERVINI):
     - Ana trend sağlıklı (Close > EMA50, EMA21 >= EMA50*0.99, EMA200 altında derin düşüşte değil)
@@ -1627,7 +1639,7 @@ def motor_gunluk_vcp(df_1d: pd.DataFrame) -> Optional[dict]:
     - ATR10 <= ATR30 * 0.92 (volatilite sıkışması teyidi)
     - 10 günlük dar kutu tavanını güçlü yeşil mum ve hacimle (≥1.20x & ≥5M ₺) yeni kırıyor (≤%5)
     """
-    if df_1d is None or len(df_1d) < 65:
+    if df_1d is None or len(df_1d) < 65 or "Volume" not in df_1d.columns:
         return None
     row, prev = df_1d.iloc[-1], df_1d.iloc[-2]
     op, c, pc = float(row["Open"]), float(row["Close"]), float(prev["Close"])
@@ -1675,18 +1687,17 @@ def motor_gunluk_vcp(df_1d: pd.DataFrame) -> Optional[dict]:
     if not (np.isfinite(rsi_d) and 50.0 <= rsi_d <= 72.0):
         return None
 
-    hx_d = 1.0
-    if "Volume" in df_1d.columns:
-        vol_son = float(row["Volume"])
-        vol_prev = float(prev["Volume"])
-        vol_sma = float(df_1d["Volume"].iloc[-21:-1].mean())
-        htl_d = max(c * vol_son, pc * vol_prev)
-        if not np.isfinite(htl_d) or htl_d < 5_000_000:
-            return None
-        if np.isfinite(vol_sma) and vol_sma > 0:
-            hx_d = max(vol_son, vol_prev) / vol_sma
-            if hx_d < 1.20:
-                return None
+    vol_son = float(row["Volume"])
+    vol_prev = float(prev["Volume"])
+    vol_sma = float(df_1d["Volume"].iloc[-21:-1].mean())
+    if not (np.isfinite(vol_son) and np.isfinite(vol_sma) and vol_sma > 0):
+        return None
+    htl_d = (c * vol_son) if kapanis_modu else max(c * vol_son, pc * vol_prev)
+    if not np.isfinite(htl_d) or htl_d < 5_000_000:
+        return None
+    hx_d = (vol_son / vol_sma) if kapanis_modu else (max(vol_son, vol_prev) / vol_sma)
+    if hx_d < 1.20:
+        return None
 
     return {
         "seviye": f"VCP Tavan: {h10:.2f}",
@@ -1694,7 +1705,7 @@ def motor_gunluk_vcp(df_1d: pd.DataFrame) -> Optional[dict]:
     }
 
 
-def motor_gunluk_uclu_uyanis(df_1d: pd.DataFrame) -> Optional[dict]:
+def motor_gunluk_uclu_uyanis(df_1d: pd.DataFrame, kapanis_modu: bool = False) -> Optional[dict]:
     """
     3) GÜNLÜK T3 + EMA34 + SUPERTREND ÜÇLÜ UYANIŞI:
     - Haftalık Tillson T3 (5, 0.7) AL'da (Close > W_T3 ve W_T3 yükseliyor)
@@ -1702,7 +1713,7 @@ def motor_gunluk_uclu_uyanis(df_1d: pd.DataFrame) -> Optional[dict]:
     - Bu üçlü uyum son 1-2 barda YENİ tamamlanmış (eski yorgun trend değil)
     - EMA34'ten +%0 – %5.0 içinde, güçlü yeşil mum, RSI 48–68 ve günlük ≥5M ₺ hacim
     """
-    if df_1d is None or len(df_1d) < 65:
+    if df_1d is None or len(df_1d) < 65 or "Volume" not in df_1d.columns:
         return None
     row, prev = df_1d.iloc[-1], df_1d.iloc[-2]
     op, c, pc = float(row["Open"]), float(row["Close"]), float(prev["Close"])
@@ -1725,11 +1736,14 @@ def motor_gunluk_uclu_uyanis(df_1d: pd.DataFrame) -> Optional[dict]:
     if not (np.isfinite(t3_now) and np.isfinite(t3_p1) and c > t3_now and t3_now > t3_p1):
         return None
 
-    # Gunluk likidite kontrolu (tamamlanmis bar korumali)
-    if "Volume" in df_1d.columns:
-        htl_d = max(c * float(row["Volume"]), pc * float(prev["Volume"]))
-        if not np.isfinite(htl_d) or htl_d < 5_000_000:
-            return None
+    # Gunluk likidite kontrolu (kapanista yalnizca bugunun gercek hacmi)
+    vol_son = float(row["Volume"])
+    vol_prev = float(prev["Volume"])
+    if not np.isfinite(vol_son):
+        return None
+    htl_d = (c * vol_son) if kapanis_modu else max(c * vol_son, pc * vol_prev)
+    if not np.isfinite(htl_d) or htl_d < 5_000_000:
+        return None
 
     rsi_d = float(hesapla_rsi_wilder(df_1d["Close"], 14).iloc[-1])
     if not (np.isfinite(rsi_d) and 48.0 <= rsi_d <= 68.0):
@@ -1813,7 +1827,17 @@ def check_trend_breakout(df, L, R, include_retest=True):
     retest_tepki_ok = (closes[-1] >= opens[-1]) or (kg >= 0.50)
 
     fresh_bk = (closes[-1] > proj_min and closes[-2] <= prev_proj)
-    retest_bk = include_retest and (closes[-1] >= proj_min and lows[-1] <= proj_min) and retest_tepki_ok
+    # Gercek taze retest: son 5 bar icinde cizgi altindan yeni kirilim yapmis olmali
+    yakin_kirilim_var = any(
+        closes[k] <= (p2 + slope * (k - i2))
+        for k in range(max(i2 + 1, n - 6), n - 1)
+    )
+    retest_bk = (
+        include_retest
+        and (closes[-1] >= proj_min and lows[-1] <= proj_min)
+        and retest_tepki_ok
+        and yakin_kirilim_var
+    )
 
     if fresh_bk or retest_bk:
         dist_min = ((closes[-1] - proj_min) / proj_min) * 100.0
@@ -2096,8 +2120,10 @@ def main():
             seans_durum = "KAPALI"
 
     seans_acik = seans_durum == "ACIK"
+    kapanis_modu = not seans_acik
     # TV 15dk gecikmeli oldugu icin 10:20 TRT sonrasinda bugunun yeni gunluk barini olusturmaya izin ver
     tv_yeni_bar_izin = (not bugun_tatil) and (dk_now >= 10 * 60 + 20)
+    hafta_ici_gecici = (son_islem_gunu.weekday() < 4) or (son_islem_gunu.weekday() == 4 and seans_acik)
     aktif_4s_saat = 10 if simdi_ist.hour < 14 else 14
 
     print("1) XU100 piyasa rejimi ve BIST hisse listesi aliniyor...")
@@ -2128,12 +2154,13 @@ def main():
     df_1d_cache = {}
     breadth = {"toplam": 0, "yukselen": 0, "dusen": 0, "yatay": 0, "ema34_ustu": 0, "ema34_n": 0, "st_al": 0, "st_n": 0}
     td_ok_1d = 0
-    td_ok_4s = 0
+    td_ok_1w = 0
     ok_1h_sayac = 0
     ok_4h_sayac = 0
     ok_1d_sayac = 0
     tamamlanan_gun = 0
     elenen_aylik_30 = 0
+    elenen_likidite = 0
 
     min_bar_4h = max(max(EMA_PERIYOTLARI), ANA_FIBO_PERIYOT, 35) + 15
 
@@ -2200,12 +2227,23 @@ def main():
                 if int(st_b_dir.iloc[-1]) == 1:
                     breadth["st_al"] += 1
 
-        # --- GLOBAL FİLTRE: SON 1 AYDA (21 İŞLEM GÜNÜ) %30+ YÜKSELENLERİ ELE ---
+        # --- GLOBAL FİLTRE 1: SON 1 AYDA (21 İŞLEM GÜNÜ) %30+ YÜKSELENLERİ ELE ---
         if df_1d is not None and len(df_1d) >= 22:
             c_son = float(df_1d["Close"].iloc[-1])
             c_1ay = float(df_1d["Close"].iloc[-22])
             if c_1ay > 0 and ((c_son / c_1ay - 1.0) * 100.0) > MAKS_AYLIK_GETIRI_YUZDE:
                 elenen_aylik_30 += 1
+                continue
+
+        # --- GLOBAL FİLTRE 2: ORTAK LİKİDİTE TABANI (20G ORT. GÜNLÜK CİRO >= 5M TL) ---
+        if MIN_GUNLUK_ORT_HACIM_TL > 0 and df_1d is not None and len(df_1d) >= 10:
+            if "Volume" not in df_1d.columns:
+                elenen_likidite += 1
+                continue
+            son20_ciro = (df_1d["Close"].iloc[-20:] * df_1d["Volume"].iloc[-20:]).dropna()
+            ort_ciro_tl = float(son20_ciro.mean()) if not son20_ciro.empty else 0.0
+            if not np.isfinite(ort_ciro_tl) or ort_ciro_tl < MIN_GUNLUK_ORT_HACIM_TL:
+                elenen_likidite += 1
                 continue
 
         # --- PANEL 1 & 4: DİP TARAMA, EMA SIKIŞMA VE KARMA TARAMA (4S + GÜNLÜK) ---
@@ -2324,16 +2362,18 @@ def main():
                     })
 
                 prev_htl_karma = (float(df_ind.iloc[-2]["Close"]) * float(df_ind.iloc[-2]["Volume"])) if len(df_ind) >= 2 else 0.0
-                karma_hacim_ok = max(fiyat * vol_now if np.isfinite(fiyat * vol_now) else 0.0, prev_htl_karma if np.isfinite(prev_htl_karma) else 0.0) >= KARMA_MIN_4H_HACIM_TL
+                son_htl_karma = (fiyat * vol_now) if np.isfinite(fiyat * vol_now) else 0.0
+                karma_hacim_val = son_htl_karma if kapanis_modu else max(son_htl_karma, prev_htl_karma if np.isfinite(prev_htl_karma) else 0.0)
+                karma_hacim_ok = karma_hacim_val >= KARMA_MIN_4H_HACIM_TL
                 if karma_hacim_ok:
-                    pb_res = motor_trend_pullback(df_ind)
-                    sqz_res = motor_ttm_squeeze(df_ind)
-                    rs_res = motor_lider_rs(df_ind, xu100_20b)
-                    div_res = motor_akilli_dip_uyumsuzluk(df_ind)
+                    pb_res = motor_trend_pullback(df_ind, kapanis_modu=kapanis_modu)
+                    sqz_res = motor_ttm_squeeze(df_ind, kapanis_modu=kapanis_modu)
+                    rs_res = motor_lider_rs(df_ind, xu100_20b, kapanis_modu=kapanis_modu)
+                    div_res = motor_akilli_dip_uyumsuzluk(df_ind, kapanis_modu=kapanis_modu)
 
         # Günlük VCP ve 1G Üçlü Uyanış 4S verisine bağımlı olmadan her hissede çalışır
-        vcp_res = motor_gunluk_vcp(df_1d)
-        uclu_res = motor_gunluk_uclu_uyanis(df_1d)
+        vcp_res = motor_gunluk_vcp(df_1d, kapanis_modu=kapanis_modu)
+        uclu_res = motor_gunluk_uclu_uyanis(df_1d, kapanis_modu=kapanis_modu)
 
         bulunanlar = []
         if pb_res:
@@ -2389,6 +2429,7 @@ def main():
                 dk_results["4S"].append({"Hisse": sym, "Fiyat": r4[0], "Uzaklık": r4[1]})
                 dk_multi[sym].append("4S")
 
+        df_1w = None
         if df_1d is not None:
             rd = check_trend_breakout(df_1d, 34, 13, include_retest=INCLUDE_RETEST)
             if rd:
@@ -2403,7 +2444,7 @@ def main():
                 dk_results["HAFTALIK"].append({"Hisse": sym, "Fiyat": rw[0], "Uzaklık": rw[1]})
                 dk_multi[sym].append("HAFTALIK")
 
-        # --- PANEL 3: TD SEQUENTIAL (GÜNLÜK & 4S) ---
+        # --- PANEL 3: TD SEQUENTIAL (GÜNLÜK & HAFTALIK) ---
         if df_1d is not None and len(df_1d) >= 40:
             td_ok_1d += 1
             atla_1d = SADECE_KAPANMIS_MUM and seans_acik and (df_1d.index[-1].date() == simdi_ist.date())
@@ -2411,17 +2452,12 @@ def main():
             if res_d:
                 td_sonuclar.append({"Hisse": sym, "Periyot": "Günlük", **res_d})
 
-        if df_4h is not None and len(df_4h) >= 40:
-            td_ok_4s += 1
-            son_ts_4s = df_4h.index[-1]
-            atla_4s = (
-                SADECE_KAPANMIS_MUM and seans_acik
-                and (son_ts_4s.date() == simdi_ist.date())
-                and (son_ts_4s.hour == aktif_4s_saat)
-            )
-            res_4s = td_sequential_tara(df_4h, use_recycle=USE_RECYCLE, son_mumu_atla=atla_4s)
-            if res_4s:
-                td_sonuclar.append({"Hisse": sym, "Periyot": "4 Saatlik", **res_4s})
+        if df_1w is not None and len(df_1w) >= 40:
+            td_ok_1w += 1
+            atla_1w = SADECE_KAPANMIS_MUM and hafta_ici_gecici
+            res_w = td_sequential_tara(df_1w, use_recycle=USE_RECYCLE, son_mumu_atla=atla_1w)
+            if res_w:
+                td_sonuclar.append({"Hisse": sym, "Periyot": "Haftalık", **res_w})
 
     gecen_sure = time.time() - baslangic
 
@@ -2503,10 +2539,10 @@ def main():
             it["İlk Tespit"] = ilk_s
             it["Fiyat"] = ilk_f
 
-    # 3) TD SEQUENTIAL ilk tespit saati & fiyati (periyot bazli)
+    # 3) TD SEQUENTIAL ilk tespit saati & fiyati (periyot bazli: 1G & 1H)
     for r in td_sonuclar:
         s = str(r["Hisse"]).strip().upper()
-        per_k = "1G" if r["Periyot"] == "Günlük" else "4S"
+        per_k = "1G" if r["Periyot"] == "Günlük" else "1H"
         anahtar = f"TD_{per_k}:{s}"
         if anahtar in prev_state:
             korunan_sayac += 1
@@ -2565,10 +2601,18 @@ def main():
     print(f"   [STATE] Onceki hafiza: {len(prev_state)} kayit | Korunan aktif tespit: {korunan_sayac} | Yeni giren: {len(yeni_girenler)} | Dusen: {len(taramadan_dusenler)} | Aktif: {len(new_state)}")
 
     ortak_list = sorted(
-        [x for x in tum_birlesik if len(x["GRUPLAR"]) >= 2],
-        key=lambda x: (-len(x["GRUPLAR"]), -len(x["STRATEJILER"]), x["SEMBOL"]),
+        [x for x in tum_birlesik if len(x.get("AILELER", [])) >= 2],
+        key=lambda x: (-len(x.get("AILELER", [])), -len(x["STRATEJILER"]), x["SEMBOL"]),
     )
-    top5_list, veto_ozet, veto_adaylar = akilli_top5_sec(tum_birlesik, skor_verisi_haritasi, df_1d_cache, fiyat_15m_map, xu100_info, top_n=5)
+    top5_list, veto_ozet, veto_adaylar = akilli_top5_sec(
+        tum_birlesik,
+        skor_verisi_haritasi,
+        df_1d_cache,
+        fiyat_15m_map,
+        xu100_info,
+        top_n=5,
+        kapanis_modu=kapanis_modu,
+    )
     new_watchlist, takip_listesi, takip_olaylari = top5_takip_guncelle(
         prev_watchlist=prev_watchlist,
         top5_list=top5_list,
@@ -2587,12 +2631,13 @@ def main():
         breadth=breadth, sicak_sektorler=sicak_sektorler, sektor_map=sektor_map,
         yeni_girenler=yeni_girenler, taramadan_dusenler=taramadan_dusenler,
         fiyat_15m_map=fiyat_15m_map,
-        td_ok_1d=td_ok_1d, td_ok_4s=td_ok_4s,
+        td_ok_1d=td_ok_1d, td_ok_1w=td_ok_1w,
         tamamlanan_gun=tamamlanan_gun, toplam_hisse=len(bist_hisseler),
-        elenen_aylik_30=elenen_aylik_30,
+        elenen_aylik_30=elenen_aylik_30, elenen_likidite=elenen_likidite,
         tr_time=tr_time, gecen_sure=gecen_sure, xu100_20b=xu100_20b,
         xu100_fiyat=xu100_fiyat, xu100_gunluk=xu100_gunluk,
         seans_durum=seans_durum, kaynak_kod=kaynak_kod, kapsama=kapsama,
+        hafta_ici_gecici=hafta_ici_gecici,
     )
 
     # --- TELEGRAM ANLIK BİLDİRİM BOTU (TOP 5 + TAKİP RADARI + HAFTALIK DÜŞEN + ORTAK) ---
@@ -2630,30 +2675,38 @@ def main():
     )
 
     print(
-        f"TAMAMLANDI ({gecen_sure:.1f} sn) | 1A >%{MAKS_AYLIK_GETIRI_YUZDE:g} Elenen: {elenen_aylik_30} | "
+        f"TAMAMLANDI ({gecen_sure:.1f} sn) | 1A >%{MAKS_AYLIK_GETIRI_YUZDE:g} Elenen: {elenen_aylik_30} | Sig (<5M) Elenen: {elenen_likidite} | "
         f"Ana: {len(ana_df)} | Dusen Kirilim: {sum(len(v) for v in dk_results.values())} | "
-        f"TD: {len(td_sonuclar)} | Karma: {len(ek_df)} | "
-        f"Top5: {len(top5_list)} (Veto L:{veto_ozet['likidite']} U:{veto_ozet['uzaklik']} D:{veto_ozet['direnc']} T:{veto_ozet['tavan']} E:{veto_ozet['endeks']})"
+        f"TD (1G+1H): {len(td_sonuclar)} | Karma: {len(ek_df)} | Ortak (2+ Aile): {len(ortak_list)} | "
+        f"Top5: {len(top5_list)} (Veto L:{veto_ozet['likidite']} U:{veto_ozet['uzaklik']} D:{veto_ozet['direnc']} T:{veto_ozet['tavan']} E:{veto_ozet['endeks']} S:{veto_ozet['skor']})"
     )
 
 
-def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fiyat_15m_map: dict, xu100_info: dict, top_n: int = 5):
+def akilli_top5_sec(
+    tum_birlesik: list,
+    skor_verisi: dict,
+    df_1d_cache: dict,
+    fiyat_15m_map: dict,
+    xu100_info: dict,
+    top_n: int = 5,
+    kapanis_modu: bool = False,
+):
     """
-    FATHERPRO PRO v4 — KURUMSAL 100 PUANLIK SENTEZ + 5 VETO KAPISI:
+    FATHERPRO PRO v4 — KURUMSAL 100 PUANLIK SENTEZ + VETO KAPILARI + SEKTÖR ÇEŞİTLENDİRMESİ:
     1. Ana Trend (Haftalık Tillson T3 + Günlük EMA200)          : 18 Puan
     2. Giriş, Uzaklık & Tazelik/Retest (1G & 4S EMA34/T3 + VCP) : 22 Puan
     3. Supertrend Çifte Kalkan (4S + Günlük)                    : 12 Puan
-    4. Momentum & Uyumsuzluk (MACD + RSI + 4S/1G Uyumsuzluk)    : 12 Puan
+    4. Momentum & Uyumsuzluk (MACD + RSI + Teyitli Uyumsuzluk)  : 12 Puan
     5. Trend Gücü & Risk (ADX Eğimi + ATR Net R:R >= 2.0)       : 12 Puan
-    6. Akıllı Hacim (Tamamlanmış RVOL + Akümülasyon) & Konsensüs: 12 Puan
+    6. Akıllı Hacim (RVOL + Akümülasyon) & Aile Konsensüsü      : 12 Puan
     7. XU100 Göreceli Güç (RS Liderliği)                        : 12 Puan
     + Cezalar: Uzun Üst Satış Fitili (-5), Yakın EMA200 Duvarı (-4), Yorgun Trend (-4)
-    + Hard Vetolar: Likidite (<5M ₺), Aşırı Uzaklaşma/Gitmiş Hisse (EMA34 >%6.5 / >2.2 ATR / T3 >%5.5 / 5G >%14),
-                    Yakın 60G Direnç + Düşük R:R, Tavan (≥ +%9), Endeks Savunma Modu
+    + Hard Vetolar: Likidite (<5M ₺), Gitmiş Hisse, Yakın 60G Direnç, Tavan (≥+%9),
+                    Dengeli Endeks Savunma (RS≥+3%&Skor≥70 veya RS≥+1.5%&Skor≥78), Min Skor (<65), Sektör Max 2
     """
     puanlilar = []
     veto_adaylar = []
-    veto_sayac = {"likidite": 0, "uzaklik": 0, "direnc": 0, "tavan": 0, "endeks": 0}
+    veto_sayac = {"likidite": 0, "uzaklik": 0, "direnc": 0, "tavan": 0, "endeks": 0, "skor": 0}
     endeks_zayif = xu100_info.get("rejim_kod") == "ZAYIF"
 
     for it in tum_birlesik:
@@ -2673,7 +2726,7 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fi
         prev_hx = m.get("prev_hacim_orani", hx)
         htl = m["hacim_tl_m"]
         prev_htl = m.get("prev_hacim_tl_m", htl)
-        htl_eff = max(htl, prev_htl)
+        htl_eff = htl if kapanis_modu else max(htl, prev_htl)
         rs, kg = m["rs_fark"], m["kapanis_gucu"]
         div4_var, div4_txt = m["div_var"], m["div_metin"]
 
@@ -2858,7 +2911,7 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fi
             d_vol_son = float(d["Volume"].iloc[-1])
             d_vol_prev = float(d["Volume"].iloc[-2])
             if np.isfinite(d_vol_sma) and d_vol_sma > 0:
-                d_rvol = round(max(d_vol_son, d_vol_prev) / d_vol_sma, 2)
+                d_rvol = round((d_vol_son / d_vol_sma) if kapanis_modu else (max(d_vol_son, d_vol_prev) / d_vol_sma), 2)
             son10 = d.iloc[-10:]
             yesil_v = son10[son10["Close"] >= son10["Open"]]["Volume"]
             kirmizi_v = son10[son10["Close"] < son10["Open"]]["Volume"]
@@ -2866,7 +2919,7 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fi
                 ym, km = float(yesil_v.mean()), float(kirmizi_v.mean())
                 if np.isfinite(ym) and np.isfinite(km) and km > 0 and (ym / km) >= 1.25:
                     akumulasyon_ok = True
-        hx_eff = max(hx, prev_hx, d_rvol)
+        hx_eff = max(hx, d_rvol) if kapanis_modu else max(hx, prev_hx, d_rvol)
 
         puan = 0
         artilar = []
@@ -3006,17 +3059,17 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fi
                 uyarilar.append(f"Risk/Ödül oranı dar ({rr_orani:.1f}R)")
         puan += (adx_p + rr_p)
 
-        # 6) AKILLI HACİM (TAMAMLANMIŞ RVOL + AKÜMÜLASYON) & KONSENSÜS — max 12 (VETOSUZ)
+        # 6) AKILLI HACİM (RVOL + AKÜMÜLASYON) & AİLE BAZLI KONSENSÜS — max 12
         h_p = 6 if hx_eff >= 1.8 else (4 if hx_eff >= 1.25 else (2 if hx_eff >= 0.85 else 1))
         if akumulasyon_ok:
             h_p += 2
             artilar.append(f"Kurumsal akümülasyon (yeşil mum hacmi baskın · {hx_eff:.1f}x)")
         elif hx_eff >= 1.4:
             artilar.append(f"RVOL {hx_eff:.1f}x ({htl_eff:.1f}M ₺) güçlü para girişi")
-        g_n = len(it["GRUPLAR"])
-        c_p = 4 if g_n >= 3 else (3 if g_n == 2 else 1)
-        if g_n >= 2:
-            artilar.append(f"{g_n} farklı tarama grubunda ortak onay")
+        a_n = len(it.get("AILELER", it["GRUPLAR"]))
+        c_p = 4 if a_n >= 3 else (3 if a_n == 2 else 1)
+        if a_n >= 2:
+            artilar.append(f"{a_n} bağımsız strateji ailesinden ortak onay")
         puan += (h_p + c_p)
 
         # 7) XU100 GÖRECELİ GÜÇ (RS LİDERLİĞİ) — max 12
@@ -3046,19 +3099,28 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fi
 
         puan = int(max(0, min(100, puan)))
 
-        # --- VETO 3: ENDEKS SAVUNMA MODU (ZAYIF ENDEKSTE SADECE GÜÇLÜ AYRIŞANLAR) ---
-        if endeks_zayif and not (rs >= 4.0 and puan >= 75):
+        # --- VETO 3: DENGELİ ENDEKS SAVUNMA MODU ---
+        # Zayif endekste: (RS >= +3.0% VE Skor >= 70) VEYA (RS >= +1.5% VE Skor >= 78) gecis hakki
+        savunma_gecti = (rs >= 3.0 and puan >= 70) or (rs >= 1.5 and puan >= 78)
+        if endeks_zayif and not savunma_gecti:
             veto_sayac["endeks"] += 1
             eksik = []
-            if puan < 75:
-                eksik.append(f"Skor {puan}<75")
-            if rs < 4.0:
-                eksik.append(f"RS {rs:+.1f}%<+4%")
+            if puan < 70:
+                eksik.append(f"Skor {puan}<70")
+            elif puan < 78 and rs < 3.0:
+                eksik.append(f"Skor {puan} · RS {rs:+.1f}%<+3%")
+            if rs < 1.5:
+                eksik.append(f"RS {rs:+.1f}%<+1.5%")
             veto_adaylar.append({
                 "SEMBOL": sym, "SKOR": puan, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
-                "RS_FARK": rs, "GRUP_STR": it["GRUP_STR"], "SEKTOR": it.get("SEKTOR", ""),
-                "SEBEP": f"🛡️ Endeks Savunma ({' · '.join(eksik)})",
+                "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
+                "SEBEP": f"🛡️ Endeks Savunma ({' · '.join(eksik) if eksik else f'Skor {puan} / RS {rs:+.1f}%'})",
             })
+            continue
+
+        # --- VETO 4: MİNİMUM KALİTE BARAJI (SKOR >= 65) ---
+        if puan < TOP5_MIN_SKOR:
+            veto_sayac["skor"] += 1
             continue
 
         if puan >= 80:
@@ -3143,12 +3205,25 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fi
             "UYARILAR": uyarilar[:2],
         })
 
-    puanlilar.sort(key=lambda x: (-x["SKOR"], -len(x["GRUPLAR"]), -x["RS_FARK"], -x["HACIM_X"], x["SEMBOL"]))
+    puanlilar.sort(key=lambda x: (-x["SKOR"], -len(x.get("AILELER", x["GRUPLAR"])), -x["RS_FARK"], -x["HACIM_X"], x["SEMBOL"]))
+    # Portfoy cesitlendirmesi: Top 5 icinde ayni sektorden en fazla TOP5_SEKTOR_MAX (2) hisse
+    secilen_top5 = []
+    sektor_kota = Counter()
+    for aday in puanlilar:
+        sk_ad = (aday.get("SEKTOR") or "").strip()
+        if sk_ad and sektor_kota[sk_ad] >= TOP5_SEKTOR_MAX:
+            continue
+        secilen_top5.append(aday)
+        if sk_ad:
+            sektor_kota[sk_ad] += 1
+        if len(secilen_top5) >= top_n:
+            break
+
     ozel_veto = sorted([v for v in veto_adaylar if not v["SEBEP"].startswith("🛡️")], key=lambda x: (-x["RS_FARK"], x["SEMBOL"]))
     endeks_veto = sorted([v for v in veto_adaylar if v["SEBEP"].startswith("🛡️")], key=lambda x: (-x["SKOR"], -x["RS_FARK"], x["SEMBOL"]))
     secilen_ozel = ozel_veto[:4]
     secilen_endeks = endeks_veto[:max(6, 10 - len(secilen_ozel))]
-    return puanlilar[:top_n], veto_sayac, (secilen_ozel + secilen_endeks)
+    return secilen_top5, veto_sayac, (secilen_ozel + secilen_endeks)
 
 
 def build_full_html(
@@ -3156,9 +3231,9 @@ def build_full_html(
     takip_listesi,
     veto_ozet, veto_adaylar, xu100_info, breadth, sicak_sektorler, sektor_map,
     yeni_girenler, taramadan_dusenler, fiyat_15m_map,
-    td_ok_1d, td_ok_4s, tamamlanan_gun, toplam_hisse, elenen_aylik_30,
+    td_ok_1d, td_ok_1w, tamamlanan_gun, toplam_hisse, elenen_aylik_30, elenen_likidite,
     tr_time, gecen_sure, xu100_20b, xu100_fiyat, xu100_gunluk,
-    seans_durum, kaynak_kod, kapsama,
+    seans_durum, kaynak_kod, kapsama, hafta_ici_gecici,
 ):
     yeni_set = set(yeni_girenler)
 
@@ -3263,27 +3338,34 @@ def build_full_html(
             </details>"""
         delta_html = f'<section class="delta-bar">{yeni_part}{dusen_part}</section>'
 
-    # 0) ORTAK ÇIKANLAR PANELİ (2+ TARAMA GRUBUNDA OLANLAR)
+    # 0) ORTAK ÇIKANLAR PANELİ (2+ BAĞIMSIZ STRATEJİ AİLESİNDEN ONAY ALANLAR)
     ortak_n = len(ortak_list)
-    ortak_3plus = sum(1 for x in ortak_list if len(x["GRUPLAR"]) >= 3)
+    ortak_3plus = sum(1 for x in ortak_list if len(x.get("AILELER", [])) >= 3)
     grup_rozet_map = {
         "ANA": '<span class="badge b-dip">🚀 ANA</span>',
         "DÜŞEN": '<span class="badge b-sqz">📊 DÜŞEN</span>',
         "TD": '<span class="badge b-pb">🎯 TD</span>',
         "KARMA": '<span class="badge b-ema">🧪 KARMA</span>',
     }
+    aile_rozet_map = {
+        "DİP & TD": '<span class="badge b-div">🧲 DİP &amp; TD</span>',
+        "SIKIŞMA": '<span class="badge b-ema">💣 SIKIŞMA</span>',
+        "KIRILIM": '<span class="badge b-sqz">📊 KIRILIM</span>',
+        "TREND & RS": '<span class="badge b-pb">🚀 TREND &amp; RS</span>',
+    }
     ortak_rows = ""
     if ortak_n > 0:
         for idx_o, it in enumerate(ortak_list, start=1):
-            g_say = len(it["GRUPLAR"])
-            g_pills = " ".join(grup_rozet_map.get(g, f'<span class="badge b-dip">{g}</span>') for g in it["GRUPLAR"])
+            aileler = it.get("AILELER", [])
+            a_say = len(aileler)
+            a_pills = " ".join(aile_rozet_map.get(a, f'<span class="badge b-dip">{a}</span>') for a in aileler)
             st_txt = " · ".join(it["STRATEJILER"])
             rsi_txt = f"{it['RSI']:.1f}" if isinstance(it["RSI"], (int, float)) else "—"
             ortak_rows += f"""
-            <tr class="{'row-gold' if g_say >= 3 else ''}" data-sym="{it['SEMBOL']}">
+            <tr class="{'row-gold' if a_say >= 3 else ''}" data-sym="{it['SEMBOL']}">
               <td class="sub">{idx_o}</td>
               <td>{make_tv_link(it['SEMBOL'])}{yeni_rozet(it['SEMBOL'])}{f'<div class="sub">{sektor_etiket(it["SEMBOL"])}</div>' if sektor_map.get(it['SEMBOL']) else ''}</td>
-              <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{g_pills}</div></td>
+              <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{a_pills}</div></td>
               <td class="num price">{fiyat_15m_html(it['SEMBOL'], it['FIYAT'], it['MUM'])}</td>
               <td class="num">{rsi_txt}</td>
               <td style="color:#d4d4d8;font-size:12px;">{st_txt}</td>
@@ -3291,11 +3373,11 @@ def build_full_html(
         ortak_tablo = f"""
         <div class="twrap"><table class="tbl">
           <thead><tr>
-            <th>#</th><th>SEMBOL</th><th>ORTAK GRUPLAR</th>
+            <th>#</th><th>SEMBOL</th><th>STRATEJİ AİLELERİ</th>
             <th class="num">TARAMA / GÜNCEL</th><th class="num">RSI 14</th><th>STRATEJİLER</th>
           </tr></thead><tbody>{ortak_rows}</tbody></table></div>"""
     else:
-        ortak_tablo = '<div class="empty">⭐ Şu an birden fazla tarama grubunda ortak çıkan hisse bulunamadı.</div>'
+        ortak_tablo = '<div class="empty">⭐ Şu an en az 2 bağımsız strateji ailesinden ortak onay alan hisse bulunamadı.</div>'
 
     # BIST100 canlı günlük yüzde rozeti
     if xu100_fiyat is not None and xu100_gunluk is not None:
@@ -3395,15 +3477,17 @@ def build_full_html(
           </div>
         </div>"""
 
-    # 3) TD SEQUENTIAL PANELİ
+    # 3) TD SEQUENTIAL PANELİ (GÜNLÜK & HAFTALIK)
     td_gunluk_n = sum(1 for r in td_sonuclar if r["Periyot"] == "Günlük")
-    td_4s_n = sum(1 for r in td_sonuclar if r["Periyot"] == "4 Saatlik")
+    td_haftalik_n = sum(1 for r in td_sonuclar if r["Periyot"] == "Haftalık")
     td_rows = ""
     if td_sonuclar:
-        td_df = pd.DataFrame(td_sonuclar).sort_values(by=["Periyot", "Sinyal", "Hisse"]).reset_index(drop=True)
+        td_df = pd.DataFrame(td_sonuclar).sort_values(by=["Periyot", "Sinyal", "Hisse"], ascending=[False, True, True]).reset_index(drop=True)
         for idx, row in td_df.iterrows():
-            tf_code = "D" if row["Periyot"] == "Günlük" else "240"
-            p_cls = "b-dip" if row["Periyot"] == "Günlük" else "b-ema"
+            tf_code = "D"
+            haftalik_mi = row["Periyot"] == "Haftalık"
+            p_cls = "b-ema" if haftalik_mi else "b-dip"
+            p_lbl = ("Haftalık · Geçici" if hafta_ici_gecici else "Haftalık") if haftalik_mi else "Günlük"
             s_cls = "b-gold" if "9-13-9" in row["Sinyal"] else "b-pb"
             k_stop = f"{row['Kurulum Stop Alt']:.2f} ₺" if pd.notna(row["Kurulum Stop Alt"]) else "—"
             s_stop = f"{row['Sayım Stop Alt']:.2f} ₺" if pd.notna(row["Sayım Stop Alt"]) else "—"
@@ -3412,7 +3496,7 @@ def build_full_html(
             <tr data-sym="{row['Hisse']}">
               <td class="sub">{idx+1}</td>
               <td>{make_tv_link(row['Hisse'], tf_code)}{yeni_rozet(row['Hisse'])}</td>
-              <td><span class="badge {p_cls}">{row['Periyot']}</span></td>
+              <td><span class="badge {p_cls}">{p_lbl}</span></td>
               <td><span class="badge {s_cls}">{row['Sinyal']}</span></td>
               <td class="num price">{fiyat_15m_html(row['Hisse'], row['Son Fiyat'], ilk_td)}</td>
               <td class="num sub">{k_stop}</td>
@@ -3568,9 +3652,9 @@ def build_full_html(
             </div>"""
     else:
         if xu100_info.get("rejim_kod") == "ZAYIF" and veto_ozet.get("endeks", 0) > 0:
-            top5_cards_html = '<div class="empty">🛡️ BIST 100 Savunma Modunda: Endeksten güçlü ayrışan (RS ≥ +%4 ve Skor ≥ 75) hisse çıkmadığı için Top 5 koruma amaçlı boş bırakıldı.</div>'
+            top5_cards_html = '<div class="empty">🛡️ BIST 100 Dengeli Savunma Modunda: RS ≥ +%3 &amp; Skor ≥ 70 veya RS ≥ +%1.5 &amp; Skor ≥ 78 kriterini geçen hisse çıkmadığı için Top 5 koruma amaçlı boş bırakıldı.</div>'
         else:
-            top5_cards_html = '<div class="empty">🧠 Şu an veto kapılarından geçen puanlanabilir sinyal bulunamadı.</div>'
+            top5_cards_html = f'<div class="empty">🧠 Şu an veto kapılarını ve ≥{TOP5_MIN_SKOR} kalite barajını geçen aday bulunamadı.</div>'
 
     # TOP 5 TAKİP RADARI (5 İŞ GÜNÜ CANLI SEVİYE TAKİBİ)
     takip_html = ""
@@ -4025,20 +4109,20 @@ def build_full_html(
     <div class="sec-div" style="color:#22d3ee;"><span>01 · FATHERPRO TOP 5</span></div>
     <section class="panel panel-ai" id="top5">
       <div class="phdr">
-        <div class="ptitle">🧠 FATHERPRO TOP 5 · PRO v4 SENTEZ (VETO KİLİTLİ)</div>
-        <div class="pmeta">Trend (18) · Giriş/Tazelik/VCP (22) · Supertrend (12) · Momentum (12) · ADX/R:R (12) · Akıllı Hacim (12) · RS (12) · Veto: <b>Likidite {veto_ozet['likidite']} · Gitmiş/Uzak {veto_ozet['uzaklik']} · Direnç {veto_ozet['direnc']} · Tavan {veto_ozet['tavan']} · Endeks {veto_ozet['endeks']}</b></div>
+        <div class="ptitle">🧠 FATHERPRO TOP 5 · PRO v4 SENTEZ (SKOR ≥ {TOP5_MIN_SKOR} · SEKTÖR MAX {TOP5_SEKTOR_MAX})</div>
+        <div class="pmeta">Trend (18) · Giriş/Tazelik/VCP (22) · Supertrend (12) · Momentum (12) · ADX/R:R (12) · Hacim/Aile (12) · RS (12) · Veto: <b>Likidite {veto_ozet['likidite']} · Gitmiş {veto_ozet['uzaklik']} · Direnç {veto_ozet['direnc']} · Tavan {veto_ozet['tavan']} · Endeks {veto_ozet['endeks']} · Skor&lt;{TOP5_MIN_SKOR} {veto_ozet.get('skor', 0)}</b></div>
       </div>
       <div class="t5-grid">{top5_cards_html}</div>
       {takip_html}
       {veto_drawer_html}
     </section>
 
-    <!-- 0B) ORTAK ÇIKANLAR (TÜM TARAMALARIN KESİŞİMİ) -->
+    <!-- 0B) ORTAK ÇIKANLAR (2+ BAĞIMSIZ STRATEJİ AİLESİ) -->
     <div class="sec-div" style="color:#f59e0b;"><span>02 · ORTAK ÇIKANLAR</span></div>
     <section class="panel panel-gold" id="ortak">
       <div class="phdr">
-        <div class="ptitle">⭐ ORTAK ÇIKANLAR (TÜM TARAMALARIN KESİŞİMİ)</div>
-        <div class="pmeta">En az 2 farklı tarama grubunda birden sinyal veren hisseler · 3+ Grup: <b>{ortak_3plus}</b> · 1A &gt;%{MAKS_AYLIK_GETIRI_YUZDE:g} Elenen: <b>{elenen_aylik_30}</b></div>
+        <div class="ptitle">⭐ ORTAK ÇIKANLAR (2+ BAĞIMSIZ STRATEJİ AİLESİ)</div>
+        <div class="pmeta">En az 2 farklı teknik aileden (Dip/TD · Sıkışma · Kırılım · Trend/RS) onay alanlar · 3+ Aile: <b>{ortak_3plus}</b> · 1A &gt;%{MAKS_AYLIK_GETIRI_YUZDE:g}: <b>{elenen_aylik_30}</b> · Sığ (&lt;5M ₺): <b>{elenen_likidite}</b></div>
       </div>
       {ortak_tablo}
     </section>
@@ -4048,14 +4132,14 @@ def build_full_html(
     <section class="panel panel-orange" id="dusen">
       <div class="phdr">
         <div class="ptitle">📊 BIST DÜŞEN KIRILIMI TARAMA PANELİ</div>
-        <div class="pmeta">Retest: {"Açık" if INCLUDE_RETEST else "Kapalı"} · ADJ: {"Açık" if USE_DIV_ADJ else "Kapalı"} · Maks. Uzaklık: ±{MAX_DIST}%</div>
+        <div class="pmeta">Taze Retest (Son 5 Bar): {"Açık" if INCLUDE_RETEST else "Kapalı"} · ADJ: {"Açık" if USE_DIV_ADJ else "Kapalı"} · Maks. Uzaklık: ±{MAX_DIST}%</div>
       </div>
       {multi_html}
       <div class="dk-grid">
         {dk_card("1 SAATLİK (1S)", "#38bdf8", dk_results["1S"], "D")}
         {dk_card("4 SAATLİK (4S)", "#a78bfa", dk_results["4S"], "D")}
         {dk_card("GÜNLÜK (1G)", "#34d399", dk_results["GÜNLÜK"], "D")}
-        {dk_card("HAFTALIK (1H)", "#fbbf24", dk_results["HAFTALIK"], "D")}
+        {dk_card("HAFTALIK (1H · Hafta içi)" if hafta_ici_gecici else "HAFTALIK (1H)", "#fbbf24", dk_results["HAFTALIK"], "D")}
       </div>
     </section>
 
@@ -4080,14 +4164,14 @@ def build_full_html(
     <div class="sec-div" style="color:#10b981;"><span>05 · TD SEQUENTIAL</span></div>
     <section class="panel panel-green" id="td">
       <div class="phdr">
-        <div class="ptitle">🎯 TD SEQUENTIAL BIST TARAMA SONUÇLARI</div>
+        <div class="ptitle">🎯 TD SEQUENTIAL BIST TARAMA SONUÇLARI (GÜNLÜK &amp; HAFTALIK)</div>
         <div class="pmeta">Kriter: T-AL &amp; 9-13-9 İdeal Alış · Recycle: {"Açık" if USE_RECYCLE else "Kapalı"} · Tamamlanan Günlük: {tamamlanan_gun}</div>
       </div>
       <div class="kpis">
         <div class="kpi"><div class="kl">Günlük Veri</div><div class="kv">{td_ok_1d}/{toplam_hisse}</div></div>
-        <div class="kpi"><div class="kl">4S Veri</div><div class="kv">{td_ok_4s}/{toplam_hisse}</div></div>
+        <div class="kpi"><div class="kl">Haftalık Veri</div><div class="kv">{td_ok_1w}/{toplam_hisse}</div></div>
         <div class="kpi"><div class="kl">Günlük Sinyal</div><div class="kv" style="color:#34d399;">{td_gunluk_n}</div></div>
-        <div class="kpi"><div class="kl">4S Sinyal</div><div class="kv" style="color:#c4b5fd;">{td_4s_n}</div></div>
+        <div class="kpi"><div class="kl">Haftalık Sinyal</div><div class="kv" style="color:#c4b5fd;">{td_haftalik_n}</div></div>
       </div>
       <div class="twrap">
         <table class="tbl">
@@ -4254,8 +4338,31 @@ def _gs_genislikler(sid: int, px_list: list) -> list:
     ]
 
 
+AILE_SIRASI = ["DİP & TD", "SIKIŞMA", "KIRILIM", "TREND & RS"]
+
+
+def _strateji_aileleri_bul(stratejiler: list) -> list:
+    """Strateji adlarini 4 bagimsiz teknik aileye ayirir (ayni ailedeki cift sayimi engeller)."""
+    aileler = set()
+    for st in stratejiler:
+        u = str(st).upper()
+        if "ÇİFTE ONAY" in u or "CIFTE ONAY" in u:
+            aileler.add("DİP & TD")
+            aileler.add("SIKIŞMA")
+            continue
+        if ("DİP" in u) or ("DIP" in u) or u.startswith("TD"):
+            aileler.add("DİP & TD")
+        if ("SIKIŞMA" in u) or ("SIKISMA" in u) or ("SQUEEZE" in u) or ("VCP" in u):
+            aileler.add("SIKIŞMA")
+        if ("DÜŞEN" in u) or ("DUSEN" in u):
+            aileler.add("KIRILIM")
+        if ("PULLBACK" in u) or ("ÜÇLÜ" in u) or ("UCLU" in u) or ("LİDER" in u) or ("LIDER" in u) or ("(RS)" in u):
+            aileler.add("TREND & RS")
+    return [a for a in AILE_SIRASI if a in aileler]
+
+
 def _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time) -> list:
-    """4 grubu (ANA, DUSEN, TD, EK 4) sembol bazinda tek satirda birlestirir."""
+    """4 grubu (ANA, DUSEN, TD, KARMA) sembol bazinda tek satirda birlestirir ve bagimsiz aileleri hesaplar."""
     birlesik = {}
 
     def ekle(sembol: str, grup: str, stratejiler: list, fiyat: float, mum: str):
@@ -4283,14 +4390,14 @@ def _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_har
         for _, r in ana_df.iterrows():
             ekle(str(r["SEMBOL"]), "ANA", [str(r["STRATEJI"])], float(r["FIYAT"]), str(r["MUM ZAMANI"]))
 
-    # 2) DÜŞEN KIRILIMI GRUBU (1S, 4S, GÜNLÜK, HAFTALIK)
-    for tf_ad in ("1S", "4S", "GÜNLÜK", "HAFTALIK"):
+    # 2) DÜŞEN KIRILIMI GRUBU (HAFTALIK > GÜNLÜK > 4S > 1S)
+    for tf_ad in ("HAFTALIK", "GÜNLÜK", "4S", "1S"):
         for it in dk_results.get(tf_ad, []):
             ekle(str(it["Hisse"]), "DÜŞEN", [f"DÜŞEN ({tf_ad})"], float(it["Fiyat"]), it.get("İlk Tespit", tr_time))
 
-    # 3) TD SEQUENTIAL GRUBU (Günlük & 4 Saatlik)
+    # 3) TD SEQUENTIAL GRUBU (Günlük & Haftalık)
     for r in td_sonuclar:
-        per = "1G" if r["Periyot"] == "Günlük" else "4S"
+        per = "1G" if r["Periyot"] == "Günlük" else "1H"
         st_etiketleri = []
         if "9-13-9" in r["Sinyal"]:
             st_etiketleri.append(f"TD 9-13-9 ({per})")
@@ -4307,13 +4414,15 @@ def _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_har
     sonuc = []
     for item in birlesik.values():
         item["GRUP_STR"] = _gs_gruplari_birlestir("", item["GRUPLAR"])
+        item["AILELER"] = _strateji_aileleri_bul(item["STRATEJILER"])
+        item["AILE_STR"] = " + ".join(item["AILELER"]) if item["AILELER"] else item["GRUP_STR"]
         sonuc.append(item)
 
-    # Önce çoklu grupta çıkanlar, sonra ANA -> DÜŞEN -> TD -> EK 4
+    # Önce çoklu bağımsız ailede çıkanlar, sonra ANA -> DÜŞEN -> TD -> KARMA
     def sira_anahtari(x):
-        coklu = 0 if len(x["GRUPLAR"]) >= 2 else 1
+        coklu = 0 if len(x["AILELER"]) >= 2 else 1
         ilk_grup = min(GRUP_SIRASI.index(g) if g in GRUP_SIRASI else 9 for g in x["GRUPLAR"])
-        return (coklu, ilk_grup, x["SEMBOL"])
+        return (coklu, -len(x["AILELER"]), ilk_grup, x["SEMBOL"])
 
     return sorted(sonuc, key=sira_anahtari)
 
@@ -4636,11 +4745,11 @@ def _gs_grup_kayitlarini_hazirla(ana_df, ek_df, dk_results, td_sonuclar, ortak_l
                 "RSI": round(float(r["RSI14"]), 2),
             })
 
-    # 4) TD_SEQUENTIAL
+    # 4) TD_SEQUENTIAL (Günlük & Haftalık)
     td_map = {}
     for r in td_sonuclar:
         s = str(r["Hisse"]).strip().upper()
-        per = "1G" if r["Periyot"] == "Günlük" else "4S"
+        per = "1G" if r["Periyot"] == "Günlük" else "1H"
         etiket = f"TD {r['Sinyal']} ({per})"
         if s not in td_map:
             td_map[s] = {"MUM": r.get("İlk Tespit", tr_time), "SEMBOL": s, "STRATEJILER": [], "FIYAT": float(r["Son Fiyat"]), "RSI": rsi_haritasi.get(s, "")}
@@ -4971,15 +5080,15 @@ def telegram_bildirim_gonder(
                 f"• <b><a href=\"{tv_url}\">{sym}</a></b> (Uzaklık: <b>{it['Uzaklık']:+.2f}%</b>) — {_fiyat_ozet(sym, float(it['Fiyat']), str(it.get('İlk Tespit', tr_time)))}"
             )
 
-    # 4) ORTAK ÇIKANLAR (2+ GRUP)
+    # 4) ORTAK ÇIKANLAR (2+ BAĞIMSIZ STRATEJİ AİLESİ)
     goster_ortak = ortak_list if tam_ozet_modu else yeni_ortak
     if goster_ortak:
-        etiket_or = f"ORTAK ÇIKANLAR · 2+ GRUP ({len(goster_ortak)})" if tam_ozet_modu else f"YENİ ORTAK ÇIKANLAR ({len(goster_ortak)})"
+        etiket_or = f"ORTAK ÇIKANLAR · 2+ AİLE ({len(goster_ortak)})" if tam_ozet_modu else f"YENİ ORTAK ÇIKANLAR ({len(goster_ortak)})"
         satirlar.append(f"\n━━━ <b>⭐ {etiket_or}</b> ━━━")
         for it in goster_ortak[:20]:
             sym = it["SEMBOL"]
             tv_url = f"https://tr.tradingview.com/chart/?symbol=BIST:{sym}&interval=D"
-            grp = _tg_html_temizle(it["GRUP_STR"])
+            grp = _tg_html_temizle(it.get("AILE_STR", it["GRUP_STR"]))
             satirlar.append(
                 f"• <b><a href=\"{tv_url}\">{sym}</a></b> [{grp}] — {_fiyat_ozet(sym, float(it['FIYAT']), str(it['MUM']))}"
             )

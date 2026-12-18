@@ -1828,7 +1828,7 @@ def motor_gunluk_uclu_uyanis(df_1d: pd.DataFrame, kapanis_modu: bool = False) ->
 # 7) DÜŞEN KIRILIMI (FATHERPRO) & TD SEQUENTIAL (PINE v5 BİREBİR)
 # =====================================================================
 
-def check_trend_breakout(df, L, R, include_retest=True, kapanis_modu=False, min_rvol=1.0):
+def check_trend_breakout(df, L, R, include_retest=True, kapanis_modu=False, min_rvol=0.85):
     if df is None or df.empty:
         return None
     n = len(df)
@@ -1875,7 +1875,7 @@ def check_trend_breakout(df, L, R, include_retest=True, kapanis_modu=False, min_
     retest_tepki_ok = (closes[-1] >= opens[-1]) or (kg >= 0.50)
 
     fresh_bk = (closes[-1] > proj_min and closes[-2] <= prev_proj)
-    # Taze kirilimda hacim teyidi (RVOL >= 1.0); saglikli retestte dusuk hacim kabul edilir
+    # Taze kirilimda hacim teyidi (RVOL >= 0.85); saglikli retestte dusuk hacim kabul edilir
     if fresh_bk and min_rvol > 0 and "Volume" in df.columns and n >= 22:
         vols = df["Volume"].values.astype(float)
         vsma_cur = float(np.nanmean(vols[-21:-1]))
@@ -4537,7 +4537,7 @@ def build_full_html(
     <section class="panel panel-orange" id="dusen">
       <div class="phdr">
         <div class="ptitle">📊 BIST DÜŞEN KIRILIMI TARAMA PANELİ</div>
-        <div class="pmeta">Taze Retest (Son 5 Bar): {"Açık" if INCLUDE_RETEST else "Kapalı"} · Kırılım Hacim: RVOL ≥ 1.0x · Maks. Uzaklık: ±{MAX_DIST}%</div>
+        <div class="pmeta">Taze Retest (Son 5 Bar): {"Açık" if INCLUDE_RETEST else "Kapalı"} · Kırılım Hacim: RVOL ≥ 0.85x · Maks. Uzaklık: ±{MAX_DIST}%</div>
       </div>
       {multi_html}
       <div class="dk-grid">

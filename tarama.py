@@ -507,8 +507,9 @@ def onceki_durum_yukle() -> tuple:
                 data = json.load(f)
             if isinstance(data, dict) and isinstance(data.get("active"), dict):
                 act, tg_s, wl = _state_ayristir(data)
-                if act or tg_s or wl:
-                    adaylar.append((_state_zamani_coz(data.get("updated_at")), "cache", act, tg_s, wl))
+                ts = _state_zamani_coz(data.get("updated_at"))
+                if ts > datetime.min or act or tg_s or wl:
+                    adaylar.append((ts, "cache", act, tg_s, wl))
         except Exception:
             pass
 
@@ -523,8 +524,9 @@ def onceki_durum_yukle() -> tuple:
                 data = r.json()
                 if isinstance(data, dict) and isinstance(data.get("active"), dict):
                     act, tg_s, wl = _state_ayristir(data)
-                    if act or tg_s or wl:
-                        adaylar.append((_state_zamani_coz(data.get("updated_at")), "pages", act, tg_s, wl))
+                    ts = _state_zamani_coz(data.get("updated_at"))
+                    if ts > datetime.min or act or tg_s or wl:
+                        adaylar.append((ts, "pages", act, tg_s, wl))
                 break
         except Exception:
             time.sleep(1.0)
@@ -559,7 +561,7 @@ def durum_dosyasi_kaydet(
 
 
 def _is_gunu_farki(bas_str: str, simdi: datetime) -> int:
-    """Baslangic tarihinden (dd.mm.yyyy ...) bugune gecen hafta ici is gunu sayisini dondurur."""
+    """Baslangic tarihinden (dd.mm.yyyy ...) bugune gecen BIST is gunu sayisini (tatiller haric) dondurur."""
     try:
         d0 = datetime.strptime(str(bas_str).strip()[:10], "%d.%m.%Y").date()
     except Exception:
@@ -571,7 +573,7 @@ def _is_gunu_farki(bas_str: str, simdi: datetime) -> int:
     cur = d0
     while cur < d1:
         cur = cur + timedelta(days=1)
-        if cur.weekday() < 5:
+        if not _bist_tatil_mi(cur):
             gun += 1
     return gun
 
@@ -597,16 +599,25 @@ def top5_takip_guncelle(
     aktif_top5_set = {it["SEMBOL"] for it in top5_list}
 
     # 1) Yeni Top 5 hisselerini takibe al veya mevcut olanlari isaretle
+    # STOP sonrasi 2 is gunu, HEDEF sonrasi 1 is gunu soguma (cooldown) uygulanir; yeniden acilista taze tarih/fiyat yazilir
     for it in top5_list:
         sym = it["SEMBOL"]
         mevcut = wl.get(sym)
-        yeniden_ac = (
-            mevcut is None
-            or (
-                mevcut.get("durum") in ("STOP", "HEDEF")
-                and _is_gunu_farki(mevcut.get("kapandi_tarih", mevcut.get("giris_tarih", tr_time)), simdi_ist) >= 1
-            )
-        )
+        if mevcut is None:
+            yeniden_ac = True
+            taze_acilis = False
+        elif mevcut.get("durum") == "STOP":
+            soguma_gun = _is_gunu_farki(mevcut.get("kapandi_tarih", mevcut.get("giris_tarih", tr_time)), simdi_ist)
+            yeniden_ac = soguma_gun >= 2
+            taze_acilis = True
+        elif mevcut.get("durum") == "HEDEF":
+            soguma_gun = _is_gunu_farki(mevcut.get("kapandi_tarih", mevcut.get("giris_tarih", tr_time)), simdi_ist)
+            yeniden_ac = soguma_gun >= 1
+            taze_acilis = True
+        else:
+            yeniden_ac = False
+            taze_acilis = False
+
         if yeniden_ac:
             sr = it.get("SR", {})
             d1_f = sr["d1"]["fiyat"] if sr.get("d1") else None
@@ -614,8 +625,8 @@ def top5_takip_guncelle(
             r1_f = sr["r1"]["fiyat"] if sr.get("r1") else None
             wl[sym] = {
                 "sembol": sym,
-                "giris_tarih": it["MUM"],
-                "giris_fiyat": round(float(it["TARAMA_FIYATI"]), 2),
+                "giris_tarih": tr_time if taze_acilis else it["MUM"],
+                "giris_fiyat": round(float(it["FIYAT"] if taze_acilis else it["TARAMA_FIYATI"]), 2),
                 "skor": int(it["SKOR"]),
                 "setup_tip": it["SETUP_TIP"],
                 "d1": round(float(d1_f), 2) if d1_f else None,
@@ -630,7 +641,7 @@ def top5_takip_guncelle(
                 "top5_aktif": True,
                 "son_fiyat": round(float(it["FIYAT"]), 2),
             }
-        else:
+        elif mevcut.get("durum") == "AKTİF":
             mevcut["top5_aktif"] = True
             mevcut["skor"] = int(it["SKOR"])
 
@@ -640,6 +651,7 @@ def top5_takip_guncelle(
 
     # 2) Canli fiyatlari kontrol et, seviye olaylarini uret ve suresi dolanlari temizle
     new_wl = {}
+    gorunen_wl = []
     olaylar = []
 
     for sym, rec in wl.items():
@@ -658,9 +670,13 @@ def top5_takip_guncelle(
         durum = rec.get("durum", "AKTİF")
         if durum in ("STOP", "HEDEF"):
             kapandi_gun = _is_gunu_farki(rec.get("kapandi_tarih", rec.get("giris_tarih", tr_time)), simdi_ist)
-            if kapandi_gun >= 1:
+            # STOP soguma icin state'te 2 is gunu tutulur; ekranda sadece kapandigi gun gosterilir
+            tutma_limiti = 2 if durum == "STOP" else 1
+            if kapandi_gun >= tutma_limiti:
                 continue
             new_wl[sym] = rec
+            if kapandi_gun < 1:
+                gorunen_wl.append(rec)
             continue
 
         # Aktif kayit: 5 is gunu dolduysa ve artik Top 5'te degilse temizle
@@ -697,10 +713,11 @@ def top5_takip_guncelle(
 
         rec["uyarilar"] = uyarilar
         new_wl[sym] = rec
+        gorunen_wl.append(rec)
 
-    # Siralama: once STOP/HEDEF olanlar ve aktifler, sonra en yuksek getiri/skor
+    # Siralama: once aktif Top 5, sonra aktif takiptekiler, sonra ayni gun kapananlar
     sirali_liste = sorted(
-        new_wl.values(),
+        gorunen_wl,
         key=lambda x: (
             0 if x.get("top5_aktif") else (1 if x.get("durum") == "AKTİF" else 2),
             -float(x.get("fark_pct", 0.0)),
@@ -2113,6 +2130,8 @@ def main():
     td_ok_1d = 0
     td_ok_4s = 0
     ok_1h_sayac = 0
+    ok_4h_sayac = 0
+    ok_1d_sayac = 0
     tamamlanan_gun = 0
     elenen_aylik_30 = 0
 
@@ -2126,6 +2145,8 @@ def main():
         if df_1h_clean is not None and not df_1h_clean.empty:
             ok_1h_sayac += 1
         df_4h = saatlikten_4s_yap(df_1h_clean)
+        if df_4h is not None and not df_4h.empty:
+            ok_4h_sayac += 1
         # 1) Tarih kontrolu: 4S bara TV fiyati SADECE son bar son_islem_gunu ile eslesiyorsa yazilir
         if (
             df_4h is not None
@@ -2151,8 +2172,9 @@ def main():
         if eklendi:
             tamamlanan_gun += 1
 
-        # 5) df_1d_cache her hisse icin %30 filtresinden ONCE doldurulur (takip radari & gunluk % icin)
+        # 5) df_1d_cache ve gercek 1G kapsama sayaci %30 filtresinden ONCE doldurulur
         if df_1d is not None and not df_1d.empty:
+            ok_1d_sayac += 1
             df_1d_cache[sym] = df_1d
 
         # --- BIST PİYASA GENİŞLİĞİ (MARKET BREADTH — TÜM HİSSELER) ---
@@ -2441,14 +2463,14 @@ def main():
     kapsama = {
         "toplam": len(bist_hisseler),
         "ok_1h": ok_1h_sayac,
-        "ok_4h": td_ok_4s,
-        "ok_1d": td_ok_1d,
+        "ok_4h": ok_4h_sayac,
+        "ok_1d": ok_1d_sayac,
         "tv_n": len(tv_fiyat_map),
         "kaynak_kod": kaynak_kod,
     }
     print(
         f"   [KAPSAMA] Kaynak: {kaynak_kod} | 1S: {ok_1h_sayac}/{len(bist_hisseler)} | "
-        f"4S: {td_ok_4s}/{len(bist_hisseler)} | 1G: {td_ok_1d}/{len(bist_hisseler)} | TV Fiyat: {len(tv_fiyat_map)}/{len(bist_hisseler)}"
+        f"4S: {ok_4h_sayac}/{len(bist_hisseler)} | 1G: {ok_1d_sayac}/{len(bist_hisseler)} | TV Fiyat: {len(tv_fiyat_map)}/{len(bist_hisseler)}"
     )
 
     new_state = {}
@@ -3143,6 +3165,15 @@ def build_full_html(
     def yeni_rozet(sym: str) -> str:
         return ' <span class="badge-new">🆕 YENİ</span>' if sym in yeni_set else ""
 
+    def fmt_n(val, spec: str = ".2f", prefix: str = "", suffix: str = "") -> str:
+        try:
+            f_v = float(val)
+            if not np.isfinite(f_v):
+                return "—"
+            return f"{prefix}{format(f_v, spec)}{suffix}"
+        except Exception:
+            return "—"
+
     def sektor_etiket(sym: str) -> str:
         sk = sektor_map.get(sym, "")
         return f'<span class="sec-tag">{sk}</span>' if sk else ""
@@ -3308,11 +3339,11 @@ def build_full_html(
               <td>{make_tv_link(s, '240')}{yeni_rozet(s)}{f'<div class="sub">{sektor_etiket(s)}</div>' if sektor_map.get(s) else ''}</td>
               <td>{sbadge}<div style="margin-top:4px;">{yas_html}</div></td>
               <td class="num price">{fiyat_15m_html(s, r['FIYAT'], str(r['MUM ZAMANI']))}</td>
-              <td class="num"><div style="color:{'#38bdf8' if r['DIP DURUM']!='-' else '#64748b'};font-weight:600;">{r['UST FIBO']:.2f}</div><div class="sub">Fark:%{r['FIBO FARK %']:.2f} · E34:{r['EMA34']:.2f}</div></td>
-              <td class="num"><div style="color:{'#c4b5fd' if r['EMA DURUM']!='-' else '#64748b'};font-weight:600;">{r['EMA UST']:.2f} (%{r['EMA SIKISMA %']:.2f})</div><div class="sub">{r['EMA ALT']:.2f}–{r['EMA UST']:.2f} · {r['EMA DIZILIM']}</div></td>
-              <td class="num" style="color:{u_clr};font-weight:700;">+%{uzak:.2f}</td>
-              <td class="num"><div style="font-weight:600;">{r['RSI14']:.1f}</div><div class="sub">MA:{r['RSI EMA9']:.1f}</div></td>
-              <td class="num"><div>{r['4H HACIM (M TL)']:.2f}M</div><div>{hx_html}</div></td>
+              <td class="num"><div style="color:{'#38bdf8' if r['DIP DURUM']!='-' else '#64748b'};font-weight:600;">{fmt_n(r['UST FIBO'], '.2f')}</div><div class="sub">Fark:{fmt_n(r['FIBO FARK %'], '.2f', '%')} · E34:{fmt_n(r['EMA34'], '.2f')}</div></td>
+              <td class="num"><div style="color:{'#c4b5fd' if r['EMA DURUM']!='-' else '#64748b'};font-weight:600;">{fmt_n(r['EMA UST'], '.2f')} ({fmt_n(r['EMA SIKISMA %'], '.2f', '%')})</div><div class="sub">{fmt_n(r['EMA ALT'], '.2f')}–{fmt_n(r['EMA UST'], '.2f')} · {r['EMA DIZILIM']}</div></td>
+              <td class="num" style="color:{u_clr};font-weight:700;">{fmt_n(uzak, '.2f', '+%')}</td>
+              <td class="num"><div style="font-weight:600;">{fmt_n(r['RSI14'], '.1f')}</div><div class="sub">MA:{fmt_n(r['RSI EMA9'], '.1f')}</div></td>
+              <td class="num"><div>{fmt_n(r['4H HACIM (M TL)'], '.2f', '', 'M')}</div><div>{hx_html}</div></td>
             </tr>"""
         ana_tablo = f"""
         <div class="filters" id="aflt">
@@ -3433,9 +3464,9 @@ def build_full_html(
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{' '.join(roz)}</div></td>
               <td class="num price">{fiyat_15m_html(r['SEMBOL'], r['FIYAT'], str(r['MUM ZAMANI']))}</td>
               <td class="num" style="font-weight:600;">{r['KRITIK SEVIYE']}</td>
-              <td class="num">{r['RSI14']:.1f}</td>
-              <td class="num" style="color:{rs_clr};font-weight:700;">{rs_v:+.1f}%</td>
-              <td class="num"><div>{r['4H HACIM (M TL)']:.2f}M</div><div>{hx_html}</div></td>
+              <td class="num">{fmt_n(r['RSI14'], '.1f')}</td>
+              <td class="num" style="color:{rs_clr};font-weight:700;">{fmt_n(rs_v, '+.1f', '', '%')}</td>
+              <td class="num"><div>{fmt_n(r['4H HACIM (M TL)'], '.2f', '', 'M')}</div><div>{hx_html}</div></td>
               <td class="sub" style="color:#94a3b8;">{r['DETAY']}</td>
             </tr>"""
         ek_tablo = f"""
@@ -4498,18 +4529,20 @@ def _gs_ozet_karne_hazirla(sh, sep: str, tr_time: str):
         ])
 
     t_row = 3 + len(satirlar)
+    agirlikli_pay = " + ".join(f"IFERROR(B{r}*F{r}{sep}0)" for r in range(3, t_row))
+    agirlikli_payda = f'SUMIF(F3:F{t_row - 1}{sep}"<>"{sep}B3:B{t_row - 1})'
     satirlar.append([
         "GENEL ÖZET (TÜM SEKMELER)",
         f"=SUM(B3:B{t_row - 1})",
         f"=SUM(C3:C{t_row - 1})",
         f"=SUM(D3:D{t_row - 1})",
         f'=IF((C{t_row}+D{t_row})>0{sep}C{t_row}/(C{t_row}+D{t_row}){sep}"")',
-        f'=IF(COUNT(F3:F{t_row - 1})>0{sep}AVERAGE(F3:F{t_row - 1}){sep}"")',
+        f'=IF(({agirlikli_payda})>0{sep}({agirlikli_pay})/({agirlikli_payda}){sep}"")',
         f'=IF(COUNT(G3:G{t_row - 1})>0{sep}MAX(G3:G{t_row - 1}){sep}"")',
         f'=IF(COUNT(H3:H{t_row - 1})>0{sep}MIN(H3:H{t_row - 1}){sep}"")',
     ])
 
-    not_satiri = [["ℹ️ Kayıtlar yalnızca 14:00 ve 18:15 mum kapanışlarında otomatik eklenir. Güncel fiyatlar Google Finance ile ~15 dk gecikmeli otomatik güncellenir.", "", "", "", "", "", "", ""]]
+    not_satiri = [["ℹ️ Kayıtlar yalnızca 14:00 ve 18:27 resmi kapanışlarında otomatik eklenir. Genel Ort. Fark % hisse sayısına göre ağırlıklı hesaplanır.", "", "", "", "", "", "", ""]]
 
     ws.clear()
     _gs_guvenli_guncelle(ws, f"A1:H{t_row + 2}", banner + baslik + satirlar + [[""] * 8] + not_satiri)
@@ -4645,6 +4678,11 @@ def google_sheets_aktar(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5
         print("[GSHEET] GOOGLE_CREDENTIALS_JSON tanimli degil, aktarim atlandi.")
         return
 
+    # 3) Kayit penceresi disinda Google Sheets API'ye hic baglanip OZET_KARNE'yi sifirlama
+    if not _gs_kayit_saati_mi(simdi_ist):
+        print(f"[GSHEET] Saat {tr_time} (kayit saatleri: 14:00-14:50 & 18:15-19:30). API cagrisi atlandi.")
+        return
+
     try:
         import gspread
         from google.oauth2.service_account import Credentials
@@ -4713,11 +4751,6 @@ def google_sheets_aktar(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5
                 print("[GSHEET] Eski TUM_SINYALLER sekmesi temizlendi.")
             except Exception as e:
                 print(f"[GSHEET] Eski sekme silinirken uyari: {e}")
-
-        # Sadece 14:00-14:50 ve 18:15-19:30 (yarim gunde 12:45-13:45) kapanislarinda yaz
-        if (not temize_cek) and (not _gs_kayit_saati_mi(simdi_ist)):
-            print(f"[GSHEET] Saat {tr_time} (kayit saatleri: 14:00-14:50 & 18:15-19:30). Sekmeler hazir, yeni hisse eklenmedi.")
-            return
 
         grup_verileri = _gs_grup_kayitlarini_hazirla(
             ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5_list, rsi_haritasi, tr_time
@@ -4816,7 +4849,8 @@ def telegram_bildirim_gonder(
     kapanis_ozeti_gonder = bool(ozet_etiket) and (ozet_etiket != onceki_ozet)
 
     if not token or not chat_raw:
-        print("[TG] TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID tanimli degil, bildirim atlandi.")
+        new_tg_state.update(prev_tg_state)
+        print("[TG] TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID tanimli degil, bildirim atlandi (tg_state korundu).")
         return
 
     chat_hash = hashlib.sha256(chat_raw.encode("utf-8")).hexdigest()[:12]
@@ -4824,25 +4858,27 @@ def telegram_bildirim_gonder(
     yeni_kanal_ozet = chat_hash != onceki_chat_hash
     tam_ozet_modu = kapanis_ozeti_gonder or yeni_kanal_ozet
 
-    # Ayri tg_state sozlugunu guncelle (active sinyalleri kirletmez)
+    # Aday tg_state sozlugunu hazirla (basarisiz HTTP gonderiminde prev_tg_state korunur!)
+    aday_tg_state = {}
     for it in top5_list:
         s = it["SEMBOL"]
         k = f"TG_TOP5:{s}"
-        new_tg_state[k] = prev_tg_state[k] if k in prev_tg_state else {"saat": tr_time, "fiyat": round(float(it["FIYAT"]), 2)}
+        aday_tg_state[k] = prev_tg_state[k] if k in prev_tg_state else {"saat": tr_time, "fiyat": round(float(it["FIYAT"]), 2)}
     for it in dk_haftalik:
         s = it["Hisse"]
         k = f"TG_DK1H:{s}"
-        new_tg_state[k] = prev_tg_state[k] if k in prev_tg_state else {"saat": tr_time, "fiyat": round(float(it["Fiyat"]), 2)}
+        aday_tg_state[k] = prev_tg_state[k] if k in prev_tg_state else {"saat": tr_time, "fiyat": round(float(it["Fiyat"]), 2)}
     for it in ortak_list:
         s = it["SEMBOL"]
         k = f"TG_ORTAK:{s}"
-        new_tg_state[k] = prev_tg_state[k] if k in prev_tg_state else {"saat": tr_time, "fiyat": round(float(it["FIYAT"]), 2)}
+        aday_tg_state[k] = prev_tg_state[k] if k in prev_tg_state else {"saat": tr_time, "fiyat": round(float(it["FIYAT"]), 2)}
 
-    new_tg_state["TG_REJIM"] = {"saat": simdiki_rejim, "fiyat": float(xu100_info.get("skor", 50))}
-    new_tg_state["TG_OZET"] = {"saat": ozet_etiket if kapanis_ozeti_gonder else onceki_ozet, "fiyat": 1.0}
-    new_tg_state["TG_CHATS"] = {"saat": chat_hash, "fiyat": 1.0}
+    aday_tg_state["TG_REJIM"] = {"saat": simdiki_rejim, "fiyat": float(xu100_info.get("skor", 50))}
+    aday_tg_state["TG_OZET"] = {"saat": ozet_etiket if kapanis_ozeti_gonder else onceki_ozet, "fiyat": 1.0}
+    aday_tg_state["TG_CHATS"] = {"saat": chat_hash, "fiyat": 1.0}
 
     if not any([takip_olaylari, yeni_top5, yeni_dk1h, yeni_ortak, tam_ozet_modu, rejim_degisti]):
+        new_tg_state.update(aday_tg_state)
         print(
             f"[TG] Yeni sinyal/alarm/ozet yok "
             f"(Top5:{len(top5_list)} | 1H Dusen:{len(dk_haftalik)} | Ortak:{len(ortak_list)} zaten bildirildi)."
@@ -4975,6 +5011,13 @@ def telegram_bildirim_gonder(
                 print(f"[TG] Baglanti hatasi (chat {cid}): {e}")
         if cid_ok:
             gonderilen += 1
+
+    # Yalnizca en az bir hedefe basarili teslim olduysa tg_state'i guncelle; tumu hata verdiyse onceki state korunur
+    if gonderilen > 0:
+        new_tg_state.update(aday_tg_state)
+    else:
+        new_tg_state.update(prev_tg_state)
+        print("[TG] UYARI: Mesaj teslim edilemedi, tg_state onceki halinde korundu (sonraki taramada tekrar denenecek).")
 
     print(
         f"[TG] Bildirim tamamlandi | Gonderilen: {gonderilen}/{len(chat_ids)} ({len(mesaj_parcalari)} parca) | "

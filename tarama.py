@@ -15,7 +15,7 @@ import re
 import time
 import warnings
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -86,8 +86,9 @@ ANA_HACIM_FILTRESI_AKTIF = False
 ANA_HACIM_CARPANI = 1.20
 MIN_4H_ISLEM_HACMI_TL = 0
 
-# --- CANLI İLK TESPİT HAFIZASI (GITHUB PAGES STATE.JSON) ---
+# --- CANLI İLK TESPİT HAFIZASI & TOP 5 TAKİP RADARI (GITHUB PAGES STATE.JSON) ---
 STATE_URL = "https://shervum.github.io/bist-tarama/state.json"
+TOP5_TAKIP_IS_GUNU = 5  # Top 5'e giren hisseler 5 is gunu boyunca D1/R1/Stop/Hedef icin takip edilir
 
 # --- GOOGLE E-TABLOLAR (GITHUB SECRETS ILE OTOMATIK AKTARIM) ---
 GSHEET_TABLO_ADI = "BIST_4H_TEK_TABLO"
@@ -330,7 +331,7 @@ def _state_zamani_coz(val) -> datetime:
         return datetime.min
 
 
-def onceki_durum_yukle() -> dict:
+def onceki_durum_yukle() -> tuple:
     """Yerel cache (state.json) ve canli GitHub Pages state.json kaynaklarindan en guncelini yukler."""
     adaylar = []
 
@@ -339,8 +340,12 @@ def onceki_durum_yukle() -> dict:
         try:
             with open("state.json", "r", encoding="utf-8") as f:
                 data = json.load(f)
-            if isinstance(data, dict) and isinstance(data.get("active"), dict) and data["active"]:
-                adaylar.append((_state_zamani_coz(data.get("updated_at")), "cache", data["active"]))
+            if isinstance(data, dict) and isinstance(data.get("active"), dict):
+                wl = data.get("top5_watchlist", {})
+                if not isinstance(wl, dict):
+                    wl = {}
+                if data["active"] or wl:
+                    adaylar.append((_state_zamani_coz(data.get("updated_at")), "cache", data["active"], wl))
         except Exception:
             pass
 
@@ -354,28 +359,186 @@ def onceki_durum_yukle() -> dict:
             )
             if r.status_code == 200:
                 data = r.json()
-                if isinstance(data, dict) and isinstance(data.get("active"), dict) and data["active"]:
-                    adaylar.append((_state_zamani_coz(data.get("updated_at")), "pages", data["active"]))
+                if isinstance(data, dict) and isinstance(data.get("active"), dict):
+                    wl = data.get("top5_watchlist", {})
+                    if not isinstance(wl, dict):
+                        wl = {}
+                    if data["active"] or wl:
+                        adaylar.append((_state_zamani_coz(data.get("updated_at")), "pages", data["active"], wl))
                 break
         except Exception:
             time.sleep(1.0)
 
     if not adaylar:
-        return {}
+        return {}, {}
     adaylar.sort(key=lambda x: x[0], reverse=True)
-    return adaylar[0][2]
+    return adaylar[0][2], adaylar[0][3]
 
 
-def durum_dosyasi_kaydet(aktif_durum: dict, tr_time: str, yol: str = "_site/state.json"):
-    """Aktif tarama sinyallerinin ilk tespit bilgilerini _site/state.json olarak kaydeder."""
+def durum_dosyasi_kaydet(aktif_durum: dict, tr_time: str, yol: str = "_site/state.json", top5_watchlist: dict = None):
+    """Aktif tarama sinyalleri ve Top 5 takip radarini state.json olarak kaydeder."""
     os.makedirs(os.path.dirname(yol) or ".", exist_ok=True)
+    wl = top5_watchlist if isinstance(top5_watchlist, dict) else {}
     payload = {
         "updated_at": tr_time,
         "count": len(aktif_durum),
         "active": aktif_durum,
+        "top5_watchlist": wl,
     }
     with open(yol, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
+
+
+def _is_gunu_farki(bas_str: str, simdi: datetime) -> int:
+    """Baslangic tarihinden (dd.mm.yyyy ...) bugune gecen hafta ici is gunu sayisini dondurur."""
+    try:
+        d0 = datetime.strptime(str(bas_str).strip()[:10], "%d.%m.%Y").date()
+    except Exception:
+        return 0
+    d1 = simdi.date()
+    if d1 <= d0:
+        return 0
+    gun = 0
+    cur = d0
+    while cur < d1:
+        cur = cur + timedelta(days=1)
+        if cur.weekday() < 5:
+            gun += 1
+    return gun
+
+
+def top5_takip_guncelle(
+    prev_watchlist: dict,
+    top5_list: list,
+    fiyat_15m_map: dict,
+    tr_time: str,
+    simdi_ist: datetime,
+) -> tuple:
+    """
+    Top 5'e giren hisseleri 5 is gunu boyunca (taramadan dusseler bile) takip eder.
+    D1 Destek, R1 Direnc, Hedef ve Stop seviyelerine ulasildiginda tek seferlik olay uretir.
+    """
+    wl = {}
+    if isinstance(prev_watchlist, dict):
+        for k, v in prev_watchlist.items():
+            if isinstance(v, dict) and v.get("sembol") and v.get("giris_fiyat"):
+                wl[str(k).upper()] = dict(v)
+                wl[str(k).upper()]["uyarilar"] = list(v.get("uyarilar", []))
+
+    aktif_top5_set = {it["SEMBOL"] for it in top5_list}
+
+    # 1) Yeni Top 5 hisselerini takibe al veya mevcut olanlari isaretle
+    for it in top5_list:
+        sym = it["SEMBOL"]
+        mevcut = wl.get(sym)
+        yeniden_ac = (
+            mevcut is None
+            or (
+                mevcut.get("durum") in ("STOP", "HEDEF")
+                and _is_gunu_farki(mevcut.get("kapandi_tarih", mevcut.get("giris_tarih", tr_time)), simdi_ist) >= 1
+            )
+        )
+        if yeniden_ac:
+            sr = it.get("SR", {})
+            d1_f = sr["d1"]["fiyat"] if sr.get("d1") else None
+            d2_f = sr["d2"]["fiyat"] if sr.get("d2") else None
+            r1_f = sr["r1"]["fiyat"] if sr.get("r1") else None
+            wl[sym] = {
+                "sembol": sym,
+                "giris_tarih": it["MUM"],
+                "giris_fiyat": round(float(it["TARAMA_FIYATI"]), 2),
+                "skor": int(it["SKOR"]),
+                "setup_tip": it["SETUP_TIP"],
+                "d1": round(float(d1_f), 2) if d1_f else None,
+                "d2": round(float(d2_f), 2) if d2_f else None,
+                "r1": round(float(r1_f), 2) if r1_f else None,
+                "stop": round(float(it["STOP_FIYAT"]), 2),
+                "hedef": round(float(it["HEDEF_FIYAT"]), 2),
+                "rr": float(it["RR"]),
+                "durum": "AKTİF",
+                "kapandi_tarih": "",
+                "uyarilar": [],
+                "top5_aktif": True,
+                "son_fiyat": round(float(it["FIYAT"]), 2),
+            }
+        else:
+            mevcut["top5_aktif"] = True
+            mevcut["skor"] = int(it["SKOR"])
+
+    for sym, rec in wl.items():
+        if sym not in aktif_top5_set:
+            rec["top5_aktif"] = False
+
+    # 2) Canli fiyatlari kontrol et, seviye olaylarini uret ve suresi dolanlari temizle
+    new_wl = {}
+    olaylar = []
+
+    for sym, rec in wl.items():
+        gecen_gun = _is_gunu_farki(rec.get("giris_tarih", tr_time), simdi_ist)
+        rec["gecen_gun"] = gecen_gun
+
+        f15 = fiyat_15m_map.get(sym)
+        if f15 and f15.get("fiyat"):
+            f_canli = round(float(f15["fiyat"]), 2)
+        else:
+            f_canli = round(float(rec.get("son_fiyat", rec["giris_fiyat"])), 2)
+        rec["son_fiyat"] = f_canli
+        giris_f = float(rec["giris_fiyat"])
+        rec["fark_pct"] = round((f_canli / giris_f - 1.0) * 100.0, 2) if giris_f > 0 else 0.0
+
+        durum = rec.get("durum", "AKTİF")
+        if durum in ("STOP", "HEDEF"):
+            kapandi_gun = _is_gunu_farki(rec.get("kapandi_tarih", rec.get("giris_tarih", tr_time)), simdi_ist)
+            if kapandi_gun >= 1:
+                continue
+            new_wl[sym] = rec
+            continue
+
+        # Aktif kayit: 5 is gunu dolduysa ve artik Top 5'te degilse temizle
+        if gecen_gun > TOP5_TAKIP_IS_GUNU and not rec.get("top5_aktif", False):
+            continue
+
+        uyarilar = rec.get("uyarilar", [])
+        stop_f = float(rec.get("stop") or 0.0)
+        hedef_f = float(rec.get("hedef") or 0.0)
+        d1_f = rec.get("d1")
+        r1_f = rec.get("r1")
+
+        if stop_f > 0 and f_canli <= stop_f:
+            rec["durum"] = "STOP"
+            rec["kapandi_tarih"] = tr_time
+            if "STOP" not in uyarilar:
+                uyarilar.append("STOP")
+                olaylar.append({"tip": "STOP", "etiket": "🛑 STOP OLDU", "rec": dict(rec), "fiyat": f_canli})
+        elif hedef_f > 0 and f_canli >= hedef_f:
+            rec["durum"] = "HEDEF"
+            rec["kapandi_tarih"] = tr_time
+            if "HEDEF" not in uyarilar:
+                uyarilar.append("HEDEF")
+                olaylar.append({"tip": "HEDEF", "etiket": "🎯 HEDEF GELDİ", "rec": dict(rec), "fiyat": f_canli})
+        else:
+            if d1_f and giris_f > d1_f * 1.008 and stop_f < f_canli <= d1_f * 1.008:
+                if "D1" not in uyarilar:
+                    uyarilar.append("D1")
+                    olaylar.append({"tip": "D1", "etiket": "🟢 D1 DESTEK SEVİYESİNE GELDİ", "rec": dict(rec), "fiyat": f_canli})
+            if r1_f and giris_f < r1_f * 0.992 and (r1_f * 0.992 <= f_canli < (hedef_f if hedef_f > 0 else 1e12)):
+                if "R1" not in uyarilar:
+                    uyarilar.append("R1")
+                    olaylar.append({"tip": "R1", "etiket": "🔴 R1 DİRENÇ SEVİYESİNE GELDİ", "rec": dict(rec), "fiyat": f_canli})
+
+        rec["uyarilar"] = uyarilar
+        new_wl[sym] = rec
+
+    # Siralama: once STOP/HEDEF olanlar ve aktifler, sonra en yuksek getiri/skor
+    sirali_liste = sorted(
+        new_wl.values(),
+        key=lambda x: (
+            0 if x.get("top5_aktif") else (1 if x.get("durum") == "AKTİF" else 2),
+            -float(x.get("fark_pct", 0.0)),
+            x["sembol"],
+        ),
+    )
+    return new_wl, sirali_liste, olaylar
 
 
 def _ilk_tespit_coz(prev_state: dict, new_state: dict, anahtar: str, tr_time: str, guncel_fiyat: float) -> tuple:
@@ -1902,7 +2065,8 @@ def main():
     ana_df = pd.DataFrame(ana_sonuclar).sort_values(by=["_oncelik", "KIRILIM UZAK %", "EMA SIKISMA %"]).reset_index(drop=True) if ana_sonuclar else pd.DataFrame()
     ek_df = pd.DataFrame(ek_sonuclar).sort_values(by=["_ana_var", "_adet", "HACIM ORANI"], ascending=[False, False, False]).reset_index(drop=True) if ek_sonuclar else pd.DataFrame()
 
-    # --- 15DK GECİKMELİ FİYAT VE İLK TESPİT HAFIZASI (STATE.JSON) ---
+    # --- 15DK GECİKMELİ FİYAT, HAFIZA VE TOP 5 TAKİP RADARI (STATE.JSON) ---
+    prev_state, prev_watchlist = onceki_durum_yukle()
     aday_set = set()
     if not ana_df.empty:
         aday_set.update(ana_df["SEMBOL"].astype(str).tolist())
@@ -1912,12 +2076,13 @@ def main():
         aday_set.update(str(it["Hisse"]) for it in tf_items)
     for r in td_sonuclar:
         aday_set.add(str(r["Hisse"]))
+    if isinstance(prev_watchlist, dict):
+        aday_set.update(str(k).upper() for k in prev_watchlist.keys())
     aday_semboller = sorted(aday_set)
 
-    print(f"4) {len(aday_semboller)} aday hisse icin 15dk gecikmeli fiyat ve MTF (Haftalik/Gunluk/4S) analiz yapiliyor...")
+    print(f"4) {len(aday_semboller)} aday/takip hissesi icin guncel fiyat ve MTF analiz yapiliyor...")
     fiyat_15m_map = fiyat_15m_cek(aday_semboller, df_1d_cache)
 
-    prev_state = onceki_durum_yukle()
     new_state = {}
     korunan_sayac = 0
 
@@ -2013,11 +2178,20 @@ def main():
         key=lambda x: (-len(x["GRUPLAR"]), -len(x["STRATEJILER"]), x["SEMBOL"]),
     )
     top5_list, veto_ozet, veto_adaylar = akilli_top5_sec(tum_birlesik, skor_verisi_haritasi, df_1d_cache, fiyat_15m_map, xu100_info, top_n=5)
+    new_watchlist, takip_listesi, takip_olaylari = top5_takip_guncelle(
+        prev_watchlist=prev_watchlist,
+        top5_list=top5_list,
+        fiyat_15m_map=fiyat_15m_map,
+        tr_time=tr_time,
+        simdi_ist=simdi_ist,
+    )
+    print(f"   [TAKIP RADARI] Aktif/Gunluk Izlenen: {len(takip_listesi)} | Yeni Seviye Olayi: {len(takip_olaylari)}")
 
     # --- HTML & STATE.JSON OLUŞTUR ---
     html_icerik = build_full_html(
         ana_df=ana_df, ek_df=ek_df, dk_results=dk_results, dk_multi=dk_multi,
         td_sonuclar=td_sonuclar, ortak_list=ortak_list, top5_list=top5_list,
+        takip_listesi=takip_listesi,
         veto_ozet=veto_ozet, veto_adaylar=veto_adaylar, xu100_info=xu100_info,
         breadth=breadth, sicak_sektorler=sicak_sektorler, sektor_map=sektor_map,
         yeni_girenler=yeni_girenler, taramadan_dusenler=taramadan_dusenler,
@@ -2030,9 +2204,13 @@ def main():
         seans_acik=seans_acik, yedek_mi=yedek_mi,
     )
 
-    # --- TELEGRAM ANLIK TOP 5 BİLDİRİM BOTU (SIFIR SPAM · STATE.JSON HAFIZALI) ---
+    # --- TELEGRAM ANLIK BİLDİRİM BOTU (TOP 5 + TAKİP RADARI + HAFTALIK DÜŞEN + ORTAK) ---
     telegram_bildirim_gonder(
         top5_list=top5_list,
+        dk_haftalik=dk_results["HAFTALIK"],
+        ortak_list=ortak_list,
+        takip_olaylari=takip_olaylari,
+        fiyat_15m_map=fiyat_15m_map,
         xu100_info=xu100_info,
         breadth=breadth,
         prev_state=prev_state,
@@ -2044,8 +2222,8 @@ def main():
     os.makedirs("_site", exist_ok=True)
     with open("_site/index.html", "w", encoding="utf-8") as f:
         f.write(html_icerik)
-    durum_dosyasi_kaydet(new_state, tr_time, "_site/state.json")
-    durum_dosyasi_kaydet(new_state, tr_time, "state.json")
+    durum_dosyasi_kaydet(new_state, tr_time, "_site/state.json", top5_watchlist=new_watchlist)
+    durum_dosyasi_kaydet(new_state, tr_time, "state.json", top5_watchlist=new_watchlist)
 
     # --- GOOGLE E-TABLOLAR OTOMATİK AKTARIM (SADECE 14:00 & 18:15 KAPANIŞLARINDA KAYIT) ---
     google_sheets_aktar(
@@ -2584,6 +2762,7 @@ def akilli_top5_sec(tum_birlesik: list, skor_verisi: dict, df_1d_cache: dict, fi
 
 def build_full_html(
     ana_df, ek_df, dk_results, dk_multi, td_sonuclar, ortak_list, top5_list,
+    takip_listesi,
     veto_ozet, veto_adaylar, xu100_info, breadth, sicak_sektorler, sektor_map,
     yeni_girenler, taramadan_dusenler, fiyat_15m_map,
     td_ok_1d, td_ok_4s, tamamlanan_gun, toplam_hisse, elenen_aylik_30,
@@ -2605,20 +2784,19 @@ def build_full_html(
         f_txt = f"{lv['fiyat']:,.0f}".replace(",", ".") if endeks_mi else f"{lv['fiyat']:.2f}"
         return f"<b>{f_txt}</b> <span class='sr-sub'>({lv['pct']:+.1f}% · {lv['kaynak']})</span>"
 
-    def fiyat_15m_html(sym: str, ilk_fiyat: float, ilk_saat: str = "") -> str:
+    def fiyat_15m_html(sym: str, tarama_fiyat: float, tarama_saat: str = "") -> str:
         f15 = fiyat_15m_map.get(sym)
-        kisa_saat = f" ({ilk_saat[-5:]})" if ilk_saat else ""
-        if not f15:
-            return f"<span class='mono'>{ilk_fiyat:.2f} ₺</span><div class='sub'>İlk{kisa_saat}</div>"
-        f_canli = f15["fiyat"]
-        gp = f15.get("gunluk_pct")
-        gp_h = f' <span class="{"dist-pos" if gp>=0 else "dist-neg"}" style="font-size:11px;">({gp:+.2f}%)</span>' if gp is not None else ""
-        s15_tip = f"15dk gecikmeli veri saati: {f15['saat']}" if f15.get("saat") else "15dk gecikmeli fiyat"
+        saat_kisa = tarama_saat[-5:] if tarama_saat else ""
+        saat_h = f" <span class='sub-t' title='Tarama: {tarama_saat}'>{saat_kisa}</span>" if saat_kisa else ""
+        f_canli = f15["fiyat"] if (f15 and f15.get("fiyat")) else tarama_fiyat
         fark_html = ""
-        if ilk_fiyat > 0 and abs(f_canli - ilk_fiyat) >= 0.01:
-            fk = (f_canli / ilk_fiyat - 1.0) * 100.0
+        if tarama_fiyat > 0 and abs(f_canli - tarama_fiyat) >= 0.01:
+            fk = (f_canli / tarama_fiyat - 1.0) * 100.0
             fark_html = f' <span class="{"dist-pos" if fk>=0 else "dist-neg"}">({fk:+.1f}%)</span>'
-        return f"<span class='mono' title='{s15_tip}'>{f_canli:.2f} ₺</span>{gp_h}<div class='sub'>İlk{kisa_saat}: <span class='mono'>{ilk_fiyat:.2f} ₺</span>{fark_html}</div>"
+        return (
+            f"<span class='mono' title='Tarama zamanı: {tarama_saat}'>{tarama_fiyat:.2f} ₺</span>{saat_h}"
+            f"<div class='sub'>Güncel: <span class='mono' style='color:#e4e4e7;'>{f_canli:.2f} ₺</span>{fark_html}</div>"
+        )
 
     # BIST 100 2 Destek / 2 Direnc HTML
     xu_sr = xu100_info.get("sr", {})
@@ -2699,7 +2877,7 @@ def build_full_html(
             ortak_rows += f"""
             <tr class="{'row-gold' if g_say >= 3 else ''}" data-sym="{it['SEMBOL']}">
               <td class="sub">{idx_o}</td>
-              <td>{make_tv_link(it['SEMBOL'])}{yeni_rozet(it['SEMBOL'])}<div class="sub">İlk: {it['MUM']} {sektor_etiket(it['SEMBOL'])}</div></td>
+              <td>{make_tv_link(it['SEMBOL'])}{yeni_rozet(it['SEMBOL'])}{f'<div class="sub">{sektor_etiket(it["SEMBOL"])}</div>' if sektor_map.get(it['SEMBOL']) else ''}</td>
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{g_pills}</div></td>
               <td class="num price">{fiyat_15m_html(it['SEMBOL'], it['FIYAT'], it['MUM'])}</td>
               <td class="num">{rsi_txt}</td>
@@ -2709,7 +2887,7 @@ def build_full_html(
         <div class="twrap"><table class="tbl">
           <thead><tr>
             <th>#</th><th>SEMBOL</th><th>ORTAK GRUPLAR</th>
-            <th class="num">15DK / İLK TESPİT</th><th class="num">RSI 14</th><th>STRATEJİLER</th>
+            <th class="num">TARAMA / GÜNCEL</th><th class="num">RSI 14</th><th>STRATEJİLER</th>
           </tr></thead><tbody>{ortak_rows}</tbody></table></div>"""
     else:
         ortak_tablo = '<div class="empty">⭐ Şu an birden fazla tarama grubunda ortak çıkan hisse bulunamadı.</div>'
@@ -2753,7 +2931,7 @@ def build_full_html(
 
             ana_rows += f"""
             <tr class="{rcls}" data-sym="{s}" data-dip="{1 if r['DIP DURUM']!='-' else 0}" data-ema="{1 if r['EMA DURUM']!='-' else 0}" data-combo="{1 if tip=='CIFTE_ONAY' else 0}" data-new="{1 if yeni else 0}">
-              <td>{make_tv_link(s, '240')}{yeni_rozet(s)}<div class="sub">İlk: {r['MUM ZAMANI']} {sektor_etiket(s)}</div></td>
+              <td>{make_tv_link(s, '240')}{yeni_rozet(s)}{f'<div class="sub">{sektor_etiket(s)}</div>' if sektor_map.get(s) else ''}</td>
               <td>{sbadge}<div style="margin-top:4px;">{yas_html}</div></td>
               <td class="num price">{fiyat_15m_html(s, r['FIYAT'], str(r['MUM ZAMANI']))}</td>
               <td class="num"><div style="color:{'#38bdf8' if r['DIP DURUM']!='-' else '#64748b'};font-weight:600;">{r['UST FIBO']:.2f}</div><div class="sub">Fark:%{r['FIBO FARK %']:.2f} · E34:{r['EMA34']:.2f}</div></td>
@@ -2772,7 +2950,7 @@ def build_full_html(
         </div>
         <div class="twrap"><table class="tbl" id="atbl">
           <thead><tr>
-            <th>SEMBOL</th><th>STRATEJİ / YAŞ</th><th class="num">15DK FİYAT</th>
+            <th>SEMBOL</th><th>STRATEJİ / YAŞ</th><th class="num">TARAMA / GÜNCEL</th>
             <th class="num">ÜST FİBO / EMA34</th><th class="num">EMA BANDI</th>
             <th class="num">KIRILIM %</th><th class="num">RSI 14</th><th class="num">4H HACİM</th>
           </tr></thead><tbody>{ana_rows}</tbody></table></div>"""
@@ -2796,7 +2974,7 @@ def build_full_html(
             rhtml = '<tr><td colspan="3" class="empty-row">Kırılım bulunamadı</td></tr>'
         else:
             rhtml = "".join([
-                f'<tr data-sym="{it["Hisse"]}"><td>{make_tv_link(it["Hisse"], tv_tf)}{" 🔥" if len(dk_multi[it["Hisse"]])>=2 else ""}{yeni_rozet(it["Hisse"])}<div class="sub">İlk: {it.get("İlk Tespit", tr_time)}</div></td>'
+                f'<tr data-sym="{it["Hisse"]}"><td>{make_tv_link(it["Hisse"], tv_tf)}{" 🔥" if len(dk_multi[it["Hisse"]])>=2 else ""}{yeni_rozet(it["Hisse"])}</td>'
                 f'<td class="num">{fiyat_15m_html(it["Hisse"], it["Fiyat"], it.get("İlk Tespit", tr_time))}</td>'
                 f'<td class="num {"dist-pos" if it["Uzaklık"]>=0 else "dist-neg"}">{it["Uzaklık"]:+.2f}%</td></tr>'
                 for it in items_sorted
@@ -2808,7 +2986,7 @@ def build_full_html(
             <span class="dk-badge" style="background:{color}22;color:{color};">{len(items_sorted)} Hisse</span>
           </div>
           <div class="dk-twrap">
-            <table class="tbl dk-tbl"><thead><tr><th>HİSSE</th><th class="num">15DK / İLK</th><th class="num">UZAKLIK</th></tr></thead><tbody>{rhtml}</tbody></table>
+            <table class="tbl dk-tbl"><thead><tr><th>HİSSE</th><th class="num">TARAMA / GÜNCEL</th><th class="num">UZAKLIK</th></tr></thead><tbody>{rhtml}</tbody></table>
           </div>
         </div>"""
 
@@ -2877,7 +3055,7 @@ def build_full_html(
                 data-rs="{1 if r['_rs'] else 0}" data-div="{1 if r['_div'] else 0}"
                 data-vcp="{1 if r['_vcp'] else 0}" data-uclu="{1 if r['_uclu'] else 0}"
                 data-multi="{1 if r['_adet']>=2 else 0}">
-              <td>{make_tv_link(r['SEMBOL'], '240')} {ana_tag}{yeni_rozet(r['SEMBOL'])}<div class="sub">İlk: {r['MUM ZAMANI']} {sektor_etiket(r['SEMBOL'])}</div></td>
+              <td>{make_tv_link(r['SEMBOL'], '240')} {ana_tag}{yeni_rozet(r['SEMBOL'])}{f'<div class="sub">{sektor_etiket(r["SEMBOL"])}</div>' if sektor_map.get(r['SEMBOL']) else ''}</td>
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{' '.join(roz)}</div></td>
               <td class="num price">{fiyat_15m_html(r['SEMBOL'], r['FIYAT'], str(r['MUM ZAMANI']))}</td>
               <td class="num" style="font-weight:600;">{r['KRITIK SEVIYE']}</td>
@@ -2899,7 +3077,7 @@ def build_full_html(
         </div>
         <div class="twrap"><table class="tbl" id="etbl">
           <thead><tr>
-            <th>SEMBOL</th><th>STRATEJİ</th><th class="num">15DK FİYAT</th><th class="num">KRİTİK SEVİYE</th>
+            <th>SEMBOL</th><th>STRATEJİ</th><th class="num">TARAMA / GÜNCEL</th><th class="num">KRİTİK SEVİYE</th>
             <th class="num">RSI 14</th><th class="num">XU100 (20B)</th><th class="num">4H HACİM</th><th>DETAY</th>
           </tr></thead><tbody>{ek_rows}</tbody></table></div>"""
     else:
@@ -2951,9 +3129,8 @@ def build_full_html(
                   {make_tv_link(it['SEMBOL'], 'D', 't5-sym')}
                   {sektor_etiket(it['SEMBOL'])}
                   {yeni_rozet(it['SEMBOL'])}
-                  <span class="t5-price mono" title="{s15_tip}">{it['FIYAT']:.2f} ₺</span>
-                  {gp_badge}
-                  <span class="t5-first">İlk Tespit ({it['MUM']}): <b class="mono">{ilk_f:.2f} ₺</b>{ilk_fark_html}</span>
+                  <span class="t5-first" title="Tarama zamanı: {it['MUM']}">Tarama ({it['MUM'][-5:]}): <b class="mono">{ilk_f:.2f} ₺</b></span>
+                  <span class="t5-price mono" title="{s15_tip}">Güncel: {it['FIYAT']:.2f} ₺{ilk_fark_html}</span>
                   <span class="badge b-dip">{it['SETUP_TIP']}</span>
                   <span class="badge b-gold">{it['DERECE']}</span>
                   {div_pill}
@@ -2984,6 +3161,61 @@ def build_full_html(
         else:
             top5_cards_html = '<div class="empty">🧠 Şu an veto kapılarından geçen puanlanabilir sinyal bulunamadı.</div>'
 
+    # TOP 5 TAKİP RADARI (5 İŞ GÜNÜ CANLI SEVİYE TAKİBİ)
+    takip_html = ""
+    if takip_listesi:
+        tk_rows = ""
+        for tk in takip_listesi:
+            t_sym = tk["sembol"]
+            t_gf = float(tk["giris_fiyat"])
+            t_sf = float(tk["son_fiyat"])
+            t_fk = float(tk.get("fark_pct", 0.0))
+            t_fk_cls = "dist-pos" if t_fk >= 0 else "dist-neg"
+            t_d1 = f"{tk['d1']:.2f} ₺" if tk.get("d1") else "—"
+            t_r1 = f"{tk['r1']:.2f} ₺" if tk.get("r1") else "—"
+            t_st = f"{tk['stop']:.2f} ₺" if tk.get("stop") else "—"
+            t_hd = f"{tk['hedef']:.2f} ₺" if tk.get("hedef") else "—"
+            t_gun = int(tk.get("gecen_gun", 0))
+            t_dur = tk.get("durum", "AKTİF")
+            t_uy = tk.get("uyarilar", [])
+            if t_dur == "STOP":
+                dur_b = '<span class="badge b-sqz">🛑 STOP OLDU</span>'
+            elif t_dur == "HEDEF":
+                dur_b = '<span class="badge b-pb">🎯 HEDEF GELDİ</span>'
+            elif "D1" in t_uy:
+                dur_b = f'<span class="badge b-dip">🟢 D1 DESTEKTE ({t_gun}/{TOP5_TAKIP_IS_GUNU}g)</span>'
+            elif "R1" in t_uy:
+                dur_b = f'<span class="badge b-gold">🔴 R1 DİRENÇTE ({t_gun}/{TOP5_TAKIP_IS_GUNU}g)</span>'
+            elif tk.get("top5_aktif"):
+                dur_b = f'<span class="badge b-pb">● TOP 5 ({t_gun}/{TOP5_TAKIP_IS_GUNU}g)</span>'
+            else:
+                dur_b = f'<span class="badge b-ema">📡 TAKİPTE ({t_gun}/{TOP5_TAKIP_IS_GUNU}g)</span>'
+            saat_tk = str(tk.get("giris_tarih", ""))
+            tk_rows += f"""
+            <tr data-sym="{t_sym}">
+              <td>{make_tv_link(t_sym)} {sektor_etiket(t_sym)}<div class="sub">{tk.get('setup_tip', '')}</div></td>
+              <td class="num"><span class="mono" title="Tarama: {saat_tk}">{t_gf:.2f} ₺</span> <span class="sub-t">{saat_tk[-5:]}</span><div class="sub">Güncel: <span class="mono" style="color:#e4e4e7;">{t_sf:.2f} ₺</span></div></td>
+              <td class="num {t_fk_cls}">{t_fk:+.2f}%</td>
+              <td class="num" style="color:#34d399;">{t_d1}</td>
+              <td class="num" style="color:#fb7185;">{t_r1}</td>
+              <td class="num sub">{t_st}</td>
+              <td class="num sub">{t_hd}</td>
+              <td>{dur_b}</td>
+            </tr>"""
+        takip_html = f"""
+        <div class="radar-box">
+          <div class="radar-hdr">
+            <span>📡 TOP 5 TAKİP RADARI ({len(takip_listesi)} Hisse · {TOP5_TAKIP_IS_GUNU} İş Günü Canlı Seviye Takibi)</span>
+            <span class="sub">Top 5'ten düşen hisseler D1 Destek · R1 Direnç · Stop · Hedef için Telegram alarmlı izlenir</span>
+          </div>
+          <div class="twrap"><table class="tbl">
+            <thead><tr>
+              <th>HİSSE</th><th class="num">TARAMA / GÜNCEL</th><th class="num">FARK %</th>
+              <th class="num">D1 DESTEK</th><th class="num">R1 DİRENÇ</th>
+              <th class="num">STOP</th><th class="num">HEDEF</th><th>DURUM</th>
+            </tr></thead><tbody>{tk_rows}</tbody></table></div>
+        </div>"""
+
     # Veto Cekmecesi (Endeks / Direnc / Tavan vetosuna takilan en yuksek puanlilar)
     veto_drawer_html = ""
     if veto_adaylar:
@@ -3007,7 +3239,7 @@ def build_full_html(
           <summary>🛡️ Veto Çekmecesi — Gitmiş/Pullback, Endeks, Direnç veya Tavan Vetosuna Takılan {len(veto_adaylar)} Aday (görmek için tıkla)</summary>
           <div class="twrap" style="margin-top:10px;"><table class="tbl">
             <thead><tr>
-              <th>#</th><th>HİSSE</th><th class="num">SKOR</th><th class="num">15DK FİYAT</th>
+              <th>#</th><th>HİSSE</th><th class="num">SKOR</th><th class="num">GÜNCEL FİYAT</th>
               <th class="num">XU100 RS</th><th>VETO SEBEBİ</th><th>GRUPLAR</th>
             </tr></thead><tbody>{v_rows}</tbody></table></div>
         </details>"""
@@ -3167,6 +3399,9 @@ def build_full_html(
     .sym-link:hover {{ color: var(--cyan); text-decoration: underline; }}
     .price {{ font-weight: 700; color: #ffffff; }}
     .sub {{ font-size: 11px; color: var(--muted); margin-top: 2px; font-family: "Inter", sans-serif; }}
+    .sub-t {{ font-size: 10.5px; color: var(--muted); font-family: "JetBrains Mono", monospace; font-weight: 500; }}
+    .radar-box {{ margin-top: 16px; background: #070709; border: 1px solid rgba(34,211,238,.22); border-radius: 12px; padding: 12px 14px; }}
+    .radar-hdr {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; font-size: 12.5px; font-weight: 700; color: #22d3ee; }}
     .badge {{ display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.02em; }}
     .b-gold {{ background: rgba(245,158,11,.14); color: #fbbf24; border: 1px solid rgba(245,158,11,.38); }}
     .b-dip {{ background: rgba(34,211,238,.12); color: #22d3ee; border: 1px solid rgba(34,211,238,.32); }}
@@ -3361,6 +3596,7 @@ def build_full_html(
         <div class="pmeta">Trend (18) · Giriş/Tazelik/VCP (22) · Supertrend (12) · Momentum (12) · ADX/R:R (12) · Akıllı Hacim (12) · RS (12) · Veto: <b>Likidite {veto_ozet['likidite']} · Gitmiş/Uzak {veto_ozet['uzaklik']} · Direnç {veto_ozet['direnc']} · Tavan {veto_ozet['tavan']} · Endeks {veto_ozet['endeks']}</b></div>
       </div>
       <div class="t5-grid">{top5_cards_html}</div>
+      {takip_html}
       {veto_drawer_html}
     </section>
 
@@ -3424,7 +3660,7 @@ def build_full_html(
         <table class="tbl">
           <thead><tr>
             <th>#</th><th>HİSSE</th><th>PERİYOT</th><th>SİNYAL</th>
-            <th class="num">15DK / İLK TESPİT</th><th class="num">KURULUM STOP ALT</th><th class="num">SAYIM STOP ALT</th><th>İLK TESPİT SAATİ</th>
+            <th class="num">TARAMA / GÜNCEL</th><th class="num">KURULUM STOP ALT</th><th class="num">SAYIM STOP ALT</th><th>TARAMA SAATİ</th>
           </tr></thead>
           <tbody>{td_rows}</tbody>
         </table>
@@ -3681,12 +3917,12 @@ def _gs_sekme_satir_formulleri(satir_no: int, sep: str) -> tuple:
 
 
 def _gs_kayit_saati_mi(simdi_ist: datetime) -> bool:
-    """Sadece hafta ici 14:00-14:40 (1. 4H kapanisi) ve 18:00-19:00 (seans kapanisi) arasi True."""
+    """Sadece hafta ici 14:00-14:50 (1. 4H kapanisi) ve 18:00-19:15 (seans kapanisi) arasi True."""
     if simdi_ist.weekday() >= 5:
         return False
     dk = simdi_ist.hour * 60 + simdi_ist.minute
-    oglen_kapanis = (14 * 60) <= dk <= (14 * 60 + 40)
-    aksam_kapanis = (18 * 60) <= dk <= (19 * 60)
+    oglen_kapanis = (14 * 60) <= dk <= (14 * 60 + 50)
+    aksam_kapanis = (18 * 60) <= dk <= (19 * 60 + 15)
     return oglen_kapanis or aksam_kapanis
 
 
@@ -4099,33 +4335,69 @@ def _tg_html_temizle(txt: str) -> str:
     return str(txt).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def telegram_bildirim_gonder(top5_list: list, xu100_info: dict, breadth: dict, prev_state: dict, new_state: dict, tr_time: str, simdi_ist: datetime):
+def _tg_mesajlari_parcala(satirlar: list, limit: int = 3800) -> list:
+    """Telegram 4096 karakter sinirina takilmamak icin satirlari guvenli parcalara boler."""
+    parcalar = []
+    aktif = []
+    uzunluk = 0
+    for s in satirlar:
+        ek = len(s) + 1
+        if aktif and (uzunluk + ek > limit):
+            parcalar.append("\n".join(aktif))
+            aktif = [s]
+            uzunluk = len(s)
+        else:
+            aktif.append(s)
+            uzunluk += ek
+    if aktif:
+        parcalar.append("\n".join(aktif))
+    return parcalar
+
+
+def telegram_bildirim_gonder(
+    top5_list: list,
+    dk_haftalik: list,
+    ortak_list: list,
+    takip_olaylari: list,
+    fiyat_15m_map: dict,
+    xu100_info: dict,
+    breadth: dict,
+    prev_state: dict,
+    new_state: dict,
+    tr_time: str,
+    simdi_ist: datetime,
+):
     """
-    FATHERPRO TOP 5 Telegram Bildirim Motoru (Sifir Spam):
-    1) Top 5'e YENI giren hisselerde anlik bildirim (ayni hisse kaldikca tekrar atmaz)
-    2) Hafta ici 14:00-14:40 ve 18:00-19:00 kapanislarinda gunde 2 kez tam Top 5 ozeti
-    3) BIST 100 Piyasa Rejimi degistiginde anlik uyari
+    FATHERPRO Telegram Bildirim Motoru (Sifir Spam):
+    1) Top 5 Takip Radari seviye alarmlari (Stop / Hedef / D1 Destek / R1 Direnc)
+    2) Top 5, Haftalik Dusen Kirilimi (1H) ve Ortak Cikanlar'a YENI giren hisseler
+    3) Hafta ici 14:00-14:50 ve 18:00-19:15 kapanislarinda gunde 2 kez tam ozet
+    4) BIST 100 Piyasa Rejimi degisimi
     """
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_raw = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
-    # Telegram durum anahtarlarini state.json'a isle
-    aktif_top5_sem = {it["SEMBOL"] for it in top5_list}
     onceki_top5_sem = {k.split(":", 1)[1] for k in prev_state.keys() if k.startswith("TG_TOP5:")}
     yeni_top5 = [it for it in top5_list if it["SEMBOL"] not in onceki_top5_sem]
+
+    onceki_dk1h_sem = {k.split(":", 1)[1] for k in prev_state.keys() if k.startswith("TG_DK1H:")}
+    yeni_dk1h = [it for it in dk_haftalik if it["Hisse"] not in onceki_dk1h_sem]
+
+    onceki_ortak_sem = {k.split(":", 1)[1] for k in prev_state.keys() if k.startswith("TG_ORTAK:")}
+    yeni_ortak = [it for it in ortak_list if it["SEMBOL"] not in onceki_ortak_sem]
 
     onceki_rejim = prev_state.get("TG_REJIM", {}).get("saat", "") if isinstance(prev_state.get("TG_REJIM"), dict) else ""
     simdiki_rejim = xu100_info.get("rejim_kod", "BEKLEMEDE")
     rejim_degisti = bool(onceki_rejim) and (onceki_rejim != simdiki_rejim)
 
-    # Kapanis ozeti penceresi (14:00-14:40 ve 18:00-19:00, her pencerede 1 kez)
+    # Kapanis ozeti penceresi (14:00-14:50 ve 18:00-19:15, her pencerede 1 kez)
     ozet_etiket = ""
     if simdi_ist.weekday() < 5:
         dk = simdi_ist.hour * 60 + simdi_ist.minute
         gun_str = simdi_ist.strftime("%d.%m.%Y")
-        if (14 * 60) <= dk <= (14 * 60 + 40):
+        if (14 * 60) <= dk <= (14 * 60 + 50):
             ozet_etiket = f"{gun_str}_14"
-        elif (18 * 60) <= dk <= (19 * 60):
+        elif (18 * 60) <= dk <= (19 * 60 + 15):
             ozet_etiket = f"{gun_str}_18"
 
     onceki_ozet = prev_state.get("TG_OZET", {}).get("saat", "") if isinstance(prev_state.get("TG_OZET"), dict) else ""
@@ -4135,36 +4407,53 @@ def telegram_bildirim_gonder(top5_list: list, xu100_info: dict, breadth: dict, p
         print("[TG] TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID tanimli degil, bildirim atlandi.")
         return
 
-    # State anahtarlarini guncelle (sadece token/chat tanimliysa aktif takip tut)
+    # State anahtarlarini guncelle
     for it in top5_list:
         s = it["SEMBOL"]
         k = f"TG_TOP5:{s}"
-        if k in prev_state:
-            new_state[k] = prev_state[k]
-        else:
-            new_state[k] = {"saat": tr_time, "fiyat": round(float(it["FIYAT"]), 2)}
+        new_state[k] = prev_state[k] if k in prev_state else {"saat": tr_time, "fiyat": round(float(it["FIYAT"]), 2)}
+    for it in dk_haftalik:
+        s = it["Hisse"]
+        k = f"TG_DK1H:{s}"
+        new_state[k] = prev_state[k] if k in prev_state else {"saat": tr_time, "fiyat": round(float(it["Fiyat"]), 2)}
+    for it in ortak_list:
+        s = it["SEMBOL"]
+        k = f"TG_ORTAK:{s}"
+        new_state[k] = prev_state[k] if k in prev_state else {"saat": tr_time, "fiyat": round(float(it["FIYAT"]), 2)}
+
     new_state["TG_REJIM"] = {"saat": simdiki_rejim, "fiyat": float(xu100_info.get("skor", 50))}
     new_state["TG_OZET"] = {"saat": ozet_etiket if kapanis_ozeti_gonder else onceki_ozet, "fiyat": 1.0}
 
-    if not yeni_top5 and not kapanis_ozeti_gonder and not rejim_degisti:
-        print(f"[TG] Yeni Top 5 sinyali / kapanis ozeti / rejim degisimi yok ({len(top5_list)} aktif Top 5 zaten bildirildi).")
+    if not any([takip_olaylari, yeni_top5, yeni_dk1h, yeni_ortak, kapanis_ozeti_gonder, rejim_degisti]):
+        print(
+            f"[TG] Yeni sinyal/alarm/ozet yok "
+            f"(Top5:{len(top5_list)} | 1H Dusen:{len(dk_haftalik)} | Ortak:{len(ortak_list)} zaten bildirildi)."
+        )
         return
 
-    # Mesaj olustur
+    def _fiyat_ozet(sym: str, tarama_f: float, tarama_saat: str) -> str:
+        f15 = fiyat_15m_map.get(sym)
+        f_canli = f15["fiyat"] if (f15 and f15.get("fiyat")) else tarama_f
+        saat_k = tarama_saat[-5:] if tarama_saat else ""
+        fk_txt = ""
+        if tarama_f > 0 and abs(f_canli - tarama_f) >= 0.01:
+            fk = (f_canli / tarama_f - 1.0) * 100.0
+            fk_txt = f" ({fk:+.1f}%)"
+        return f"Tarama ({saat_k}): {tarama_f:.2f} ₺ · Güncel: <b>{f_canli:.2f} ₺</b>{fk_txt}"
+
     xu_f = xu100_info.get("fiyat")
     xu_p = xu100_info.get("gunluk_yuzde")
     xu_satir = f"{xu_f:,.0f}".replace(",", ".") + (f" ({xu_p:+.2f}%)" if xu_p is not None else "") if xu_f else "—"
     b_e34 = round(breadth["ema34_ustu"] / breadth["ema34_n"] * 100.0) if breadth.get("ema34_n", 0) > 0 else 0
 
     if kapanis_ozeti_gonder:
-        baslik = "🔔 <b>FATHERPRO TOP 5 · KAPANIŞ ÖZETİ</b>"
-        gosterilecek = top5_list
-    elif yeni_top5:
-        baslik = f"🚨 <b>FATHERPRO TOP 5 · YENİ SİNYAL ({len(yeni_top5)})</b>"
-        gosterilecek = yeni_top5
-    else:
+        baslik = "🔔 <b>FATHERPRO · KAPANIŞ ÖZETİ</b>"
+    elif takip_olaylari and not (yeni_top5 or yeni_dk1h or yeni_ortak):
+        baslik = f"📡 <b>TOP 5 TAKİP ALARMI ({len(takip_olaylari)})</b>"
+    elif rejim_degisti and not (yeni_top5 or yeni_dk1h or yeni_ortak or takip_olaylari):
         baslik = "🏛️ <b>BIST 100 PİYASA REJİMİ DEĞİŞTİ</b>"
-        gosterilecek = top5_list
+    else:
+        baslik = "🚨 <b>FATHERPRO · YENİ TARAMA SİNYALİ</b>"
 
     satirlar = [
         f"{baslik}  <i>({tr_time})</i>",
@@ -4173,51 +4462,109 @@ def telegram_bildirim_gonder(top5_list: list, xu100_info: dict, breadth: dict, p
     if rejim_degisti:
         satirlar.append(f"⚡ <b>Rejim Geçişi:</b> {onceki_rejim} → <b>{simdiki_rejim}</b>")
 
-    if gosterilecek:
-        satirlar.append("")
-        for idx_t, it in enumerate(gosterilecek, start=1):
-            sym = it["SEMBOL"]
-            gp = it.get("GUNLUK_PCT")
-            gp_txt = f" ({gp:+.2f}%)" if gp is not None else ""
-            sr = it.get("SR", {})
-            d1_txt = f"{sr['d1']['fiyat']:.2f}" if sr.get("d1") else "—"
-            r1_txt = f"{sr['r1']['fiyat']:.2f}" if sr.get("r1") else "—"
+    # 1) TOP 5 TAKİP RADARI SEVİYE ALARMLARI
+    if takip_olaylari:
+        satirlar.append(f"\n━━━ <b>📡 TOP 5 TAKİP ALARMLARI ({len(takip_olaylari)})</b> ━━━")
+        for ev in takip_olaylari:
+            rec = ev["rec"]
+            sym = rec["sembol"]
+            tv_url = f"https://tr.tradingview.com/chart/?symbol=BIST:{sym}&interval=D"
+            gf = float(rec["giris_fiyat"])
+            sf = float(ev["fiyat"])
+            fk = ((sf / gf - 1.0) * 100.0) if gf > 0 else 0.0
+            d1_s = f"{rec['d1']:.2f}" if rec.get("d1") else "—"
+            r1_s = f"{rec['r1']:.2f}" if rec.get("r1") else "—"
+            satirlar.append(
+                f"{ev['etiket']} · <b><a href=\"{tv_url}\">{sym}</a></b>\n"
+                f"💰 Tarama ({str(rec.get('giris_tarih',''))[-5:]}): {gf:.2f} ₺ · Güncel: <b>{sf:.2f} ₺</b> ({fk:+.1f}%)\n"
+                f"📐 D1: {d1_s} · R1: {r1_s} · 🛡️ Stop: {rec['stop']:.2f} · 🎯 Hedef: {rec['hedef']:.2f}"
+            )
+
+    # 2) FATHERPRO TOP 5
+    goster_top5 = top5_list if kapanis_ozeti_gonder else yeni_top5
+    if goster_top5 or kapanis_ozeti_gonder:
+        etiket_t5 = f"FATHERPRO TOP 5 ({len(goster_top5)})" if kapanis_ozeti_gonder else f"YENİ TOP 5 ({len(goster_top5)})"
+        satirlar.append(f"\n━━━ <b>🧠 {etiket_t5}</b> ━━━")
+        if goster_top5:
+            for idx_t, it in enumerate(goster_top5, start=1):
+                sym = it["SEMBOL"]
+                sr = it.get("SR", {})
+                d1_txt = f"{sr['d1']['fiyat']:.2f}" if sr.get("d1") else "—"
+                r1_txt = f"{sr['r1']['fiyat']:.2f}" if sr.get("r1") else "—"
+                tv_url = f"https://tr.tradingview.com/chart/?symbol=BIST:{sym}&interval=D"
+                fk_t5 = ""
+                if it["TARAMA_FIYATI"] > 0 and abs(it["FIYAT"] - it["TARAMA_FIYATI"]) >= 0.01:
+                    fk_v = (it["FIYAT"] / it["TARAMA_FIYATI"] - 1.0) * 100.0
+                    fk_t5 = f" ({fk_v:+.1f}%)"
+                satirlar.append(
+                    f"<b>#{idx_t} <a href=\"{tv_url}\">{sym}</a></b> — <b>{it['SKOR']}/100</b> · {_tg_html_temizle(it['SETUP_TIP'])}\n"
+                    f"💰 Tarama ({it['MUM'][-5:]}): {it['TARAMA_FIYATI']:.2f} ₺ · Güncel: <b>{it['FIYAT']:.2f} ₺</b>{fk_t5}\n"
+                    f"🎯 Alım: <b>{it['ALIM_ALT']:.2f}–{it['ALIM_UST']:.2f} ₺</b> ({it['GIRIS_DURUM']})\n"
+                    f"🛡️ Stop: {it['STOP_FIYAT']:.2f} ({it['STOP_YUZDE']:.1f}%) → Hedef: {it['HEDEF_FIYAT']:.2f} (+{it['HEDEF_YUZDE']:.1f}% · {it['RR']}R)\n"
+                    f"📐 D1: {d1_txt} · R1: {r1_txt} · RS: {it['RS_FARK']:+.1f}% · Hacim: {it['HACIM_X']:.1f}x"
+                )
+        else:
+            satirlar.append("🛡️ Şu an veto kapılarından geçen Top 5 hissesi bulunmuyor.")
+
+    # 3) DÜŞEN KIRILIMI · HAFTALIK (1H)
+    goster_dk1h = dk_haftalik if kapanis_ozeti_gonder else yeni_dk1h
+    if goster_dk1h:
+        goster_dk1h_s = sorted(goster_dk1h, key=lambda x: x["Uzaklık"])
+        etiket_dk = f"DÜŞEN KIRILIMI · HAFTALIK ({len(goster_dk1h_s)})" if kapanis_ozeti_gonder else f"YENİ HAFTALIK DÜŞEN KIRILIMI ({len(goster_dk1h_s)})"
+        satirlar.append(f"\n━━━ <b>📊 {etiket_dk}</b> ━━━")
+        for it in goster_dk1h_s[:20]:
+            sym = it["Hisse"]
             tv_url = f"https://tr.tradingview.com/chart/?symbol=BIST:{sym}&interval=D"
             satirlar.append(
-                f"<b>#{idx_t} <a href=\"{tv_url}\">{sym}</a></b> — <b>{it['SKOR']}/100</b> · {_tg_html_temizle(it['SETUP_TIP'])}\n"
-                f"💰 <b>{it['FIYAT']:.2f} ₺</b>{gp_txt} | İlk ({it['MUM'][-5:]}): {it['TARAMA_FIYATI']:.2f} ₺\n"
-                f"🎯 Alım: <b>{it['ALIM_ALT']:.2f}–{it['ALIM_UST']:.2f} ₺</b> ({it['GIRIS_DURUM']})\n"
-                f"🛡️ Stop: {it['STOP_FIYAT']:.2f} ({it['STOP_YUZDE']:.1f}%) → Hedef: {it['HEDEF_FIYAT']:.2f} (+{it['HEDEF_YUZDE']:.1f}% · {it['RR']}R)\n"
-                f"📐 D1: {d1_txt} · R1: {r1_txt} · RS: {it['RS_FARK']:+.1f}% · Hacim: {it['HACIM_X']:.1f}x"
+                f"• <b><a href=\"{tv_url}\">{sym}</a></b> (Uzaklık: <b>{it['Uzaklık']:+.2f}%</b>) — {_fiyat_ozet(sym, float(it['Fiyat']), str(it.get('İlk Tespit', tr_time)))}"
             )
-    else:
-        satirlar.append("\n🛡️ Şu an veto kapılarından geçen Top 5 hissesi bulunmuyor.")
+
+    # 4) ORTAK ÇIKANLAR (2+ GRUP)
+    goster_ortak = ortak_list if kapanis_ozeti_gonder else yeni_ortak
+    if goster_ortak:
+        etiket_or = f"ORTAK ÇIKANLAR · 2+ GRUP ({len(goster_ortak)})" if kapanis_ozeti_gonder else f"YENİ ORTAK ÇIKANLAR ({len(goster_ortak)})"
+        satirlar.append(f"\n━━━ <b>⭐ {etiket_or}</b> ━━━")
+        for it in goster_ortak[:20]:
+            sym = it["SEMBOL"]
+            tv_url = f"https://tr.tradingview.com/chart/?symbol=BIST:{sym}&interval=D"
+            grp = _tg_html_temizle(it["GRUP_STR"])
+            satirlar.append(
+                f"• <b><a href=\"{tv_url}\">{sym}</a></b> [{grp}] — {_fiyat_ozet(sym, float(it['FIYAT']), str(it['MUM']))}"
+            )
 
     satirlar.append('\n🌐 <a href="https://shervum.github.io/bist-tarama/">FATHERPRO Canlı Paneli Aç ↗</a>')
-    mesaj = "\n".join(satirlar)
+    mesaj_parcalari = _tg_mesajlari_parcala(satirlar, limit=3800)
 
     chat_ids = [c.strip() for c in chat_raw.split(",") if c.strip()]
     gonderilen = 0
     for cid in chat_ids:
-        try:
-            resp = requests.post(
-                f"https://api.telegram.org/bot{token}/sendMessage",
-                json={
-                    "chat_id": cid,
-                    "text": mesaj,
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": True,
-                },
-                timeout=15,
-            )
-            if resp.status_code == 200:
-                gonderilen += 1
-            else:
-                print(f"[TG] Mesaj hatasi (chat {cid}): {resp.status_code} {resp.text[:160]}")
-        except Exception as e:
-            print(f"[TG] Baglanti hatasi (chat {cid}): {e}")
+        cid_ok = True
+        for parca in mesaj_parcalari:
+            try:
+                resp = requests.post(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    json={
+                        "chat_id": cid,
+                        "text": parca,
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": True,
+                    },
+                    timeout=15,
+                )
+                if resp.status_code != 200:
+                    cid_ok = False
+                    print(f"[TG] Mesaj hatasi (chat {cid}): {resp.status_code} {resp.text[:160]}")
+            except Exception as e:
+                cid_ok = False
+                print(f"[TG] Baglanti hatasi (chat {cid}): {e}")
+        if cid_ok:
+            gonderilen += 1
 
-    print(f"[TG] Bildirim tamamlandi | Gonderilen: {gonderilen}/{len(chat_ids)} | Yeni Top5: {len(yeni_top5)} | Kapanis Ozeti: {kapanis_ozeti_gonder}")
+    print(
+        f"[TG] Bildirim tamamlandi | Gonderilen: {gonderilen}/{len(chat_ids)} ({len(mesaj_parcalari)} parca) | "
+        f"Takip Alarm: {len(takip_olaylari)} | Yeni Top5: {len(yeni_top5)} | Yeni 1H Dusen: {len(yeni_dk1h)} | "
+        f"Yeni Ortak: {len(yeni_ortak)} | Kapanis Ozeti: {kapanis_ozeti_gonder}"
+    )
 
 
 if __name__ == "__main__":

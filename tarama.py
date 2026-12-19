@@ -86,6 +86,14 @@ RS_MIN_HACIM_ORANI = 1.50
 RS_MIN_XU100_FARK = 2.0
 DIV_MIN_RSI_ARTIS = 3.0
 
+# --- ÖZEL PANEL: MALİBABA (1G EMA34 TAZE KALKIŞ & ÇİZGİDE) ---
+MALIBABA_EMA34_MIN_PCT = -0.50
+MALIBABA_EMA34_MAX_PCT = 3.50
+MALIBABA_RSI_ALT = 50.0
+MALIBABA_RSI_UST = 62.0
+MALIBABA_MUM_GUCU_MIN = 0.65
+MALIBABA_MAX_GUN = 3
+
 HACIM_ORT_PERIYOT = 20
 ANA_HACIM_FILTRESI_AKTIF = False
 ANA_HACIM_CARPANI = 1.20
@@ -1966,6 +1974,120 @@ def motor_gunluk_dipboom(df_1d: pd.DataFrame, kapanis_modu: bool = False) -> Opt
     }
 
 
+def motor_malibaba(df_1d: pd.DataFrame) -> Optional[dict]:
+    """
+    MALİBABA (1G):
+    - Gunluk Close, EMA34'e gore -%0.50 .. +%3.50 araliginda
+    - Taze gecis: bugun cizgide (-%0.50..%0) veya son 1-3 is gununde EMA34 ustune yeni cikmis
+    - Gunluk Close > EMA20
+    - Gunluk RSI(14) 50..62 bandinda ve onceki gune gore yukseliyor
+    - Tok yesil mum: Close > Open ve kapanis gucu >= 0.65
+    """
+    if df_1d is None or len(df_1d) < 40:
+        return None
+    cur = df_1d.iloc[-1]
+    prev = df_1d.iloc[-2]
+    c = float(cur["Close"])
+    op = float(cur["Open"])
+    pc = float(prev["Close"])
+    if not all(np.isfinite(v) and v > 0 for v in [c, op, pc]) or c <= op:
+        return None
+    kg = _mum_kapanis_gucu(cur)
+    if kg < MALIBABA_MUM_GUCU_MIN:
+        return None
+
+    closes = df_1d["Close"]
+    e20_s = hesapla_ema(closes, 20)
+    e34_s = hesapla_ema(closes, 34)
+    e50_s = hesapla_ema(closes, 50)
+    e200_s = hesapla_ema(closes, 200) if len(df_1d) >= 150 else None
+    rsi_s = hesapla_rsi_wilder(closes, 14)
+
+    e20 = float(e20_s.iloc[-1])
+    e34 = float(e34_s.iloc[-1])
+    pe34 = float(e34_s.iloc[-2])
+    e50 = float(e50_s.iloc[-1])
+    e200 = float(e200_s.iloc[-1]) if e200_s is not None else np.nan
+    rsi = float(rsi_s.iloc[-1])
+    prsi = float(rsi_s.iloc[-2])
+    if not all(np.isfinite(v) for v in [e20, e34, pe34, rsi, prsi]) or e34 <= 0 or e20 <= 0:
+        return None
+
+    if c <= e20:
+        return None
+
+    fark_pct = (c / e34 - 1.0) * 100.0
+    if not (MALIBABA_EMA34_MIN_PCT <= fark_pct <= MALIBABA_EMA34_MAX_PCT):
+        return None
+
+    if not (MALIBABA_RSI_ALT <= rsi <= MALIBABA_RSI_UST and rsi > prsi):
+        return None
+
+    # Ust uste kac is gunudur EMA34 ustunde?
+    ust_gun = 0
+    for k in range(len(df_1d) - 1, max(-1, len(df_1d) - 15), -1):
+        ck = float(closes.iloc[k])
+        ek = float(e34_s.iloc[k])
+        if np.isfinite(ck) and np.isfinite(ek) and ck > ek:
+            ust_gun += 1
+        else:
+            break
+
+    # Taze sarti: ya tam cizgide (-0.5..0%) ya da son 1-3 is gununde kirmis olmali
+    if fark_pct < 0.0:
+        durum_kod = "CIZGIDE"
+        durum_etiket = "ÇİZGİDE"
+        oncelik = 2
+    elif ust_gun == 1 or pc <= pe34:
+        durum_kod = "YENI"
+        durum_etiket = "YENİ KIRDI"
+        oncelik = 0
+    elif ust_gun <= MALIBABA_MAX_GUN:
+        durum_kod = "TAZE"
+        durum_etiket = f"{ust_gun}. GÜN"
+        oncelik = 1
+    else:
+        return None
+
+    rvol_1g = 0.0
+    ciro_1g_m = 0.0
+    if "Volume" in df_1d.columns:
+        v_son = float(cur["Volume"])
+        if np.isfinite(v_son) and v_son >= 0:
+            ciro_1g_m = round((c * v_son) / 1_000_000.0, 2)
+            v_sma20 = float(df_1d["Volume"].iloc[-21:-1].mean()) if len(df_1d) >= 22 else float(df_1d["Volume"].iloc[:-1].mean())
+            if np.isfinite(v_sma20) and v_sma20 > 0:
+                rvol_1g = round(v_son / v_sma20, 2)
+
+    ema200_ustu = bool(np.isfinite(e200) and e200 > 0 and c > e200)
+    ema50_ustu = bool(np.isfinite(e50) and e50 > 0 and c > e50)
+    if ema200_ustu and ema50_ustu:
+        trend_not = "EMA50✓ · EMA200✓"
+    elif ema200_ustu:
+        trend_not = "EMA200✓ · EMA50 altı"
+    elif ema50_ustu:
+        trend_not = "EMA50✓ · EMA200 altı"
+    else:
+        trend_not = "EMA50/200 altı (Erken)"
+
+    return {
+        "_oncelik": oncelik,
+        "_durum_kod": durum_kod,
+        "_ema200_ustu": ema200_ustu,
+        "DURUM": durum_etiket,
+        "UST_GUN": ust_gun,
+        "FIYAT": round(c, 2),
+        "EMA34": round(e34, 2),
+        "EMA34 FARK %": round(fark_pct, 2),
+        "EMA20": round(e20, 2),
+        "RSI14": round(rsi, 1),
+        "MUM GUCU": round(kg, 2),
+        "RVOL 1G": rvol_1g,
+        "CIRO 1G (M TL)": ciro_1g_m,
+        "TREND": trend_not,
+    }
+
+
 # =====================================================================
 # 7) DÜŞEN KIRILIMI (FATHERPRO) & TD SEQUENTIAL (PINE v5 BİREBİR)
 # =====================================================================
@@ -2327,6 +2449,7 @@ def main():
 
     ana_sonuclar = []
     ek_sonuclar = []
+    malibaba_sonuclar = []
     dk_results = {"1S": [], "4S": [], "GÜNLÜK": [], "HAFTALIK": []}
     dk_multi = defaultdict(list)
     td_sonuclar = []
@@ -2575,6 +2698,13 @@ def main():
         vcp_res = motor_gunluk_vcp(df_1d, kapanis_modu=kapanis_modu)
         uclu_res = motor_gunluk_uclu_uyanis(df_1d, kapanis_modu=kapanis_modu)
         dipboom_res = motor_gunluk_dipboom(df_1d, kapanis_modu=kapanis_modu)
+        mb_res = motor_malibaba(df_1d)
+        if mb_res:
+            malibaba_sonuclar.append({
+                "SEMBOL": sym,
+                "MUM ZAMANI": tr_time,
+                **mb_res,
+            })
 
         bulunanlar = []
         if pb_res:
@@ -2668,6 +2798,12 @@ def main():
 
     ana_df = pd.DataFrame(ana_sonuclar).sort_values(by=["_oncelik", "KIRILIM UZAK %", "EMA SIKISMA %"]).reset_index(drop=True) if ana_sonuclar else pd.DataFrame()
     ek_df = pd.DataFrame(ek_sonuclar).sort_values(by=["_ana_var", "_adet", "HACIM ORANI"], ascending=[False, False, False]).reset_index(drop=True) if ek_sonuclar else pd.DataFrame()
+    if malibaba_sonuclar:
+        malibaba_df = pd.DataFrame(malibaba_sonuclar)
+        malibaba_df["_abs_fark"] = malibaba_df["EMA34 FARK %"].abs()
+        malibaba_df = malibaba_df.sort_values(by=["_oncelik", "_abs_fark", "MUM GUCU"], ascending=[True, True, False]).drop(columns=["_abs_fark"]).reset_index(drop=True)
+    else:
+        malibaba_df = pd.DataFrame()
 
     # --- TAZE GÜNCEL FİYAT, HAFIZA VE TOP 5 TAKİP RADARI (STATE.JSON) ---
     prev_state, prev_tg_state, prev_watchlist, prev_radar_history = onceki_durum_yukle()
@@ -2676,6 +2812,8 @@ def main():
         aday_set.update(ana_df["SEMBOL"].astype(str).tolist())
     if not ek_df.empty:
         aday_set.update(ek_df["SEMBOL"].astype(str).tolist())
+    if not malibaba_df.empty:
+        aday_set.update(malibaba_df["SEMBOL"].astype(str).tolist())
     for tf_items in dk_results.values():
         aday_set.update(str(it["Hisse"]) for it in tf_items)
     for r in td_sonuclar:
@@ -2765,6 +2903,21 @@ def main():
             ilk_s, ilk_f = _ilk_tespit_coz(prev_state, new_state, anahtar, tr_time, _canli_veya(s, ek_df.at[i, "FIYAT"]))
             ek_df.at[i, "MUM ZAMANI"] = ilk_s
             ek_df.at[i, "FIYAT"] = ilk_f
+
+    # 5) MALİBABA ilk tespit saati & fiyati
+    if not malibaba_df.empty:
+        mb_yeni_list = []
+        for i in range(len(malibaba_df)):
+            s = str(malibaba_df.at[i, "SEMBOL"]).strip().upper()
+            anahtar = f"MALIBABA:{s}"
+            mb_yeni = bool(prev_state) and (anahtar not in prev_state)
+            if anahtar in prev_state:
+                korunan_sayac += 1
+            ilk_s, ilk_f = _ilk_tespit_coz(prev_state, new_state, anahtar, tr_time, _canli_veya(s, malibaba_df.at[i, "FIYAT"]))
+            malibaba_df.at[i, "MUM ZAMANI"] = ilk_s
+            malibaba_df.at[i, "FIYAT"] = ilk_f
+            mb_yeni_list.append(mb_yeni)
+        malibaba_df["_yeni_mb"] = mb_yeni_list
 
     # --- ORTAK ÇIKANLAR VE PRO v3 MTF TOP 5 SKORLAMA ---
     tum_birlesik = _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time)
@@ -2899,6 +3052,7 @@ def main():
         sektor_rs_map=sektor_rs_map,
         dusen_panel_harita=dusen_panel_harita,
         radar_history=new_radar_history,
+        malibaba_df=malibaba_df,
     )
 
     # Once canli web panelini yaz; Telegram hatasi olursa site yayini ve state kaydi etkilenmez
@@ -2945,7 +3099,7 @@ def main():
     print(
         f"TAMAMLANDI ({gecen_sure:.1f} sn) | 1A >%{MAKS_AYLIK_GETIRI_YUZDE:g} Elenen: {elenen_aylik_30} | Sig (<5M) Elenen: {elenen_likidite} | Bolunme Suphe: {elenen_bolunme} | "
         f"Ana: {len(ana_df)} | Dusen Kirilim: {sum(len(v) for v in dk_results.values())} | "
-        f"TD (1G+1H): {len(td_sonuclar)} | Karma: {len(ek_df)} | Ortak (2+ Aile): {len(ortak_list)} | "
+        f"TD (1G+1H): {len(td_sonuclar)} | Karma: {len(ek_df)} | MALİBABA: {len(malibaba_df)} | Ortak (2+ Aile): {len(ortak_list)} | "
         f"Top5: {len(top5_list)} (Veto L:{veto_ozet['likidite']} U:{veto_ozet['uzaklik']} D:{veto_ozet['direnc']} T:{veto_ozet['tavan']} E:{veto_ozet['endeks']} S:{veto_ozet['skor']})"
     )
 
@@ -3806,11 +3960,13 @@ def build_full_html(
     tr_time, gecen_sure, xu100_20b, xu100_fiyat, xu100_gunluk,
     seans_durum, kaynak_kod, kapsama, hafta_ici_gecici,
     sektor_rs_map=None, dusen_panel_harita=None, radar_history=None,
+    malibaba_df=None,
 ):
     yeni_set = set(yeni_girenler)
     sektor_rs_map = sektor_rs_map if isinstance(sektor_rs_map, dict) else {}
     dusen_panel_harita = dusen_panel_harita if isinstance(dusen_panel_harita, dict) else {}
     radar_history = radar_history if isinstance(radar_history, list) else []
+    malibaba_df = malibaba_df if (malibaba_df is not None and isinstance(malibaba_df, pd.DataFrame)) else pd.DataFrame()
 
     def _rr_bar_html(stop_f, guncel_f, hedef_f, compact: bool = False) -> str:
         try:
@@ -4176,6 +4332,71 @@ def build_full_html(
     dipboom_n = int(ek_df["_dipboom"].sum()) if (ek_n and "_dipboom" in ek_df.columns) else 0
     coklu_n = int((ek_df["_adet"] >= 2).sum()) if ek_n else 0
 
+    # 5) MALİBABA PANELİ (1G EMA34 -0.5% .. +3.5% Taze Kalkış)
+    mb_n = len(malibaba_df)
+    mb_yeni_kir_n = int((malibaba_df["_durum_kod"] == "YENI").sum()) if mb_n else 0
+    mb_taze_n = int((malibaba_df["_durum_kod"] == "TAZE").sum()) if mb_n else 0
+    mb_cizgi_n = int((malibaba_df["_durum_kod"] == "CIZGIDE").sum()) if mb_n else 0
+    mb_e200_n = int(malibaba_df["_ema200_ustu"].sum()) if mb_n else 0
+    mb_ort_cg = f"{float(malibaba_df['MUM GUCU'].mean()):.2f}" if mb_n else "—"
+    mb_rows = ""
+    if mb_n > 0:
+        for idx, row in malibaba_df.iterrows():
+            s_mb = str(row["SEMBOL"])
+            dkod = str(row["_durum_kod"])
+            det = str(row["DURUM"])
+            if dkod == "YENI":
+                d_badge = f'<span class="badge b-lime">🟢 {det}</span>'
+            elif dkod == "TAZE":
+                d_badge = f'<span class="badge b-pb">▲ {det}</span>'
+            else:
+                d_badge = f'<span class="badge b-gold">◆ {det}</span>'
+            e34_fark = float(row["EMA34 FARK %"])
+            fark_cls = "dist-pos" if e34_fark >= 0 else "dist-flat"
+            cg_v = float(row["MUM GUCU"])
+            cg_cls = "dist-pos" if cg_v >= 0.85 else ""
+            rvol_v = float(row["RVOL 1G"])
+            rvol_h = f'<span class="vol-hi">{rvol_v:.2f}x</span>' if rvol_v >= 1.2 else f"{rvol_v:.2f}x"
+            e200_flag = "1" if bool(row["_ema200_ustu"]) else "0"
+            mb_yeni_flag = "1" if bool(row.get("_yeni_mb", False)) else "0"
+            mb_yeni_rozet = ' <span class="badge-new">🆕 YENİ</span>' if mb_yeni_flag == "1" else ""
+            tr_txt = str(row.get("TREND", ""))
+            tr_clr = "#34d399" if "EMA200✓" in tr_txt else "#a1a1aa"
+            mb_rows += f"""
+            <tr data-sym="{s_mb}" data-yeni="{1 if dkod=='YENI' else 0}" data-taze="{1 if dkod=='TAZE' else 0}" data-cizgi="{1 if dkod=='CIZGIDE' else 0}" data-e200="{e200_flag}" data-new="{mb_yeni_flag}">
+              <td class="sub">{idx+1}</td>
+              <td>{make_tv_link(s_mb, 'D')}{mb_yeni_rozet} {sektor_etiket(s_mb)}</td>
+              <td>{d_badge}</td>
+              <td class="num price">{fiyat_15m_html(s_mb, float(row['FIYAT']), str(row['MUM ZAMANI']))}</td>
+              <td class="num mono">{float(row['EMA34']):.2f} ₺</td>
+              <td class="num {fark_cls}">{e34_fark:+.2f}%</td>
+              <td class="num">{fmt_n(row['RSI14'], '.1f')}</td>
+              <td class="num {cg_cls}">{cg_v:.2f}</td>
+              <td class="num">{rvol_h}<div class="sub">{float(row['CIRO 1G (M TL)']):.1f}M ₺</div></td>
+              <td style="font-size:11.5px;color:{tr_clr};">{html.escape(tr_txt, quote=True)}</td>
+            </tr>"""
+        mb_tablo = f"""
+        <div class="filters" id="mflt">
+          <button class="fbtn active" onclick="fMalibaba('all',this)">Tümü ({mb_n})</button>
+          <button class="fbtn" onclick="fMalibaba('yeni',this)">🟢 Yeni Kırdı ({mb_yeni_kir_n})</button>
+          <button class="fbtn" onclick="fMalibaba('taze',this)">▲ 2–3. Gün ({mb_taze_n})</button>
+          <button class="fbtn" onclick="fMalibaba('cizgi',this)">◆ Çizgide ({mb_cizgi_n})</button>
+          <button class="fbtn" onclick="fMalibaba('e200',this)">EMA200 Üstü ({mb_e200_n})</button>
+        </div>
+        <div class="twrap">
+          <table class="tbl" id="mtbl">
+            <thead><tr>
+              <th>#</th><th>HİSSE</th><th>DURUM</th><th class="num">TARAMA / GÜNCEL</th>
+              <th class="num">1G EMA34</th><th class="num">EMA34 %</th>
+              <th class="num">1G RSI</th><th class="num">MUM GÜCÜ</th>
+              <th class="num">1G RVOL / CİRO</th><th>TREND (50/200)</th>
+            </tr></thead>
+            <tbody>{mb_rows}</tbody>
+          </table>
+        </div>"""
+    else:
+        mb_tablo = '<div class="empty">Bu taramada MALİBABA kriterlerine (1G EMA34 -%0.5..+%3.5 · EMA20 üstü · RSI 50–62↑ · Mum gücü ≥0.65) uyan hisse bulunamadı.</div>'
+
     ek_rows = ""
     if ek_n > 0:
         for _, r in ek_df.iterrows():
@@ -4506,6 +4727,7 @@ def build_full_html(
     .nav a.nav-blue {{ border-color: rgba(56,189,248,.42); color: #38bdf8; background: rgba(56,189,248,.07); }}
     .nav a.nav-green {{ border-color: rgba(16,185,129,.42); color: #34d399; background: rgba(16,185,129,.07); }}
     .nav a.nav-purple {{ border-color: rgba(168,85,247,.42); color: #c084fc; background: rgba(168,85,247,.07); }}
+    .nav a.nav-lime {{ border-color: rgba(132,204,22,.45); color: #a3e635; background: rgba(132,204,22,.08); }}
     .nav a.nav-excel {{ border-color: rgba(16,185,129,.42); color: #34d399; background: rgba(16,185,129,.08); }}
     .nav a:hover {{ background: #fafafa; color: #050507; border-color: #fafafa; }}
     .nav a.nav-ai:hover {{ background: #22d3ee; color: #050507; border-color: #22d3ee; }}
@@ -4514,6 +4736,7 @@ def build_full_html(
     .nav a.nav-blue:hover {{ background: #38bdf8; color: #050507; border-color: #38bdf8; }}
     .nav a.nav-green:hover {{ background: #10b981; color: #041d12; border-color: #10b981; }}
     .nav a.nav-purple:hover {{ background: #a855f7; color: #050507; border-color: #a855f7; }}
+    .nav a.nav-lime:hover {{ background: #84cc16; color: #0b1402; border-color: #84cc16; }}
     .nav a.nav-excel:hover {{ background: #10b981; color: #041d12; border-color: #10b981; }}
     .live-pill {{ font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; letter-spacing: 0.03em; }}
     .live-on {{ background: rgba(16,185,129,.14); color: #34d399; border: 1px solid rgba(16,185,129,.35); }}
@@ -4562,6 +4785,9 @@ def build_full_html(
     .panel-purple {{ border-color: rgba(168,85,247,.28); border-top-color: #a855f7; }}
     .panel-purple .phdr {{ background: linear-gradient(90deg, rgba(168,85,247,.14) 0%, rgba(10,10,13,.4) 65%); border-bottom-color: rgba(168,85,247,.24); }}
     .panel-purple .ptitle {{ color: #c084fc; }}
+    .panel-lime {{ border-color: rgba(132,204,22,.30); border-top-color: #84cc16; }}
+    .panel-lime .phdr {{ background: linear-gradient(90deg, rgba(132,204,22,.14) 0%, rgba(10,10,13,.4) 65%); border-bottom-color: rgba(132,204,22,.24); }}
+    .panel-lime .ptitle {{ color: #a3e635; }}
     .pmeta {{ font-size: 12px; color: var(--text-2); }}
     .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 10px; margin-bottom: 16px; }}
     .kpi {{ background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 11px 14px; }}
@@ -4603,6 +4829,7 @@ def build_full_html(
     .b-sqz {{ background: rgba(244,63,94,.14); color: #fb7185; border: 1px solid rgba(244,63,94,.36); }}
     .b-rs {{ background: rgba(236,72,153,.14); color: #f472b6; border: 1px solid rgba(236,72,153,.35); }}
     .b-div {{ background: rgba(45,212,191,.13); color: #2dd4bf; border: 1px solid rgba(45,212,191,.34); }}
+    .b-lime {{ background: rgba(132,204,22,.14); color: #a3e635; border: 1px solid rgba(132,204,22,.38); }}
     .ana-tag {{ font-size: 10px; font-weight: 700; color: #fbbf24; background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.32); padding: 1px 6px; border-radius: 6px; margin-left: 4px; }}
     .dot-new {{ font-size: 11px; font-weight: 700; color: #34d399; }}
     .dot-prev {{ font-size: 11px; font-weight: 600; color: #fbbf24; }}
@@ -4763,6 +4990,7 @@ def build_full_html(
         <a href="#ana" class="nav-blue">🚀 Dip &amp; EMA ({ana_n})</a>
         <a href="#td" class="nav-green">🎯 TD Sequential ({len(td_sonuclar)})</a>
         <a href="#karma" class="nav-purple">🧪 Karma Tarama ({ek_n})</a>
+        <a href="#malibaba" class="nav-lime">🔥 MALİBABA ({mb_n})</a>
         <a href="{GSHEET_WEB_URL}" target="_blank" rel="noopener noreferrer" class="nav-excel">📗 Excel ↗</a>
       </div>
     </div>
@@ -4899,6 +5127,24 @@ def build_full_html(
       {ek_tablo}
     </section>
 
+    <!-- 5) MALİBABA PANELİ -->
+    <div class="sec-div" style="color:#84cc16;"><span>07 · MALİBABA</span></div>
+    <section class="panel panel-lime" id="malibaba">
+      <div class="phdr">
+        <div class="ptitle">🔥 MALİBABA · 1G EMA34 TAZE KALKIŞ &amp; ÇİZGİDE (-%0.5 .. +%3.5)</div>
+        <div class="pmeta">1G EMA34: -{abs(MALIBABA_EMA34_MIN_PCT):.1f}% .. +%{MALIBABA_EMA34_MAX_PCT:.1f} · 1–{MALIBABA_MAX_GUN}. Gün veya Çizgide · 1G EMA20 Üstü · RSI {MALIBABA_RSI_ALT:.0f}–{MALIBABA_RSI_UST:.0f}↑ · Tok Yeşil Mum (≥{MALIBABA_MUM_GUCU_MIN:.2f})</div>
+      </div>
+      <div class="kpis">
+        <div class="kpi"><div class="kl">Toplam Aday</div><div class="kv" style="color:#a3e635;">{mb_n}</div></div>
+        <div class="kpi"><div class="kl">🟢 Yeni Kırdı</div><div class="kv" style="color:#a3e635;">{mb_yeni_kir_n}</div></div>
+        <div class="kpi"><div class="kl">▲ 2–3. Gün</div><div class="kv" style="color:#34d399;">{mb_taze_n}</div></div>
+        <div class="kpi kpi-gold"><div class="kl" style="color:#fcd34d;">◆ Çizgide (-0.5..0%)</div><div class="kv" style="color:#fcd34d;">{mb_cizgi_n}</div></div>
+        <div class="kpi"><div class="kl">EMA200 Üstü</div><div class="kv" style="color:#38bdf8;">{mb_e200_n}</div></div>
+        <div class="kpi"><div class="kl">Ort. Mum Gücü</div><div class="kv">{mb_ort_cg}</div></div>
+      </div>
+      {mb_tablo}
+    </section>
+
     <!-- 6) GOOGLE E-TABLO PERFORMANS TAKİP BUTONU -->
     <div class="excel-cta">
       <div>
@@ -4944,6 +5190,18 @@ def build_full_html(
         else if (mode === 'uclu') ok = tr.dataset.uclu === '1';
         else if (mode === 'dipboom') ok = tr.dataset.dipboom === '1';
         else if (mode === 'multi') ok = tr.dataset.multi === '1';
+        tr.style.display = ok ? '' : 'none';
+      }});
+    }}
+    function fMalibaba(mode, btn) {{
+      document.querySelectorAll('#mflt .fbtn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.querySelectorAll('#mtbl tbody tr').forEach(tr => {{
+        var ok = true;
+        if (mode === 'yeni') ok = tr.dataset.yeni === '1';
+        else if (mode === 'taze') ok = tr.dataset.taze === '1';
+        else if (mode === 'cizgi') ok = tr.dataset.cizgi === '1';
+        else if (mode === 'e200') ok = tr.dataset.e200 === '1';
         tr.style.display = ok ? '' : 'none';
       }});
     }}

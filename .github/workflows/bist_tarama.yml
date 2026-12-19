@@ -21,6 +21,7 @@ concurrency:
 jobs:
   tara:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       has_site: ${{ steps.site_check.outputs.has_site }}
 
@@ -61,6 +62,7 @@ jobs:
           key: fatherpro-state-${{ github.run_id }}
 
       - name: 60 Gün Kuralı Koruması (15 günde bir otomatik canlılık güncellemesi)
+        continue-on-error: true
         run: |
           LAST_COMMIT_TS=$(git log -1 --format=%ct)
           NOW_TS=$(date +%s)
@@ -71,6 +73,7 @@ jobs:
             git config user.email "github-actions[bot]@users.noreply.github.com"
             git add son_guncelleme.txt
             git commit -m "Otomatik aktiflik koruma (60 gün kuralı)"
+            git pull --rebase || true
             git push
           else
             echo "Son commit ${DIFF_DAYS} gun once, aktiflik commit'i gerekmiyor."

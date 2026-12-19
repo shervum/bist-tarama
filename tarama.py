@@ -686,8 +686,10 @@ def top5_takip_guncelle(
         gecen_gun = _is_gunu_farki(rec.get("giris_tarih", tr_time), simdi_ist)
         rec["gecen_gun"] = gecen_gun
 
-        # Bolunme/bedelsiz veri gecis gununde sahte STOP/HEDEF alarmi uretme
+        # Bolunme/bedelsiz veri gecis gununde sahte STOP/HEDEF alarmi uretme (ama 5 is gunu dolmussa temizle)
         if sym in bolunme_set:
+            if rec.get("durum", "AKTİF") == "AKTİF" and gecen_gun > TOP5_TAKIP_IS_GUNU and not rec.get("top5_aktif", False):
+                continue
             new_wl[sym] = rec
             gorunen_wl.append(rec)
             continue
@@ -3220,7 +3222,7 @@ def akilli_top5_sec(
             puan += 1
             if w_durum == "T3 SAT ✗":
                 uyarilar.append(f"Haftalık T3 ({w_t3_val:.2f}) SAT'ta")
-        puan += (6 if d_e200_ok else (3 if not np.isfinite(e200_d) else 0))
+        puan += (6 if d_e200_ok else 0)
 
         # 2) GİRİŞ, UZAKLIK, TAZELİK & VCP (1G & 4S EMA34 / T3) — max 22
         d_t3_ok = (cd > t3_d) and (t3_d > pt3_d)
@@ -3454,9 +3456,14 @@ def akilli_top5_sec(
                 (std_val, "ST", 2.2),
             ],
         )
+        # Yakin R1 yatay direnci varsa yatirimciyi uyar (guclu swing hedeflerini haksiz yere kesmez)
+        if sr_top5.get("r1") and sr_top5["r1"]["pct"] <= 2.0:
+            r1_info = sr_top5["r1"]
+            uyarilar.insert(0, f"Yakın R1 direnci ({r1_info['fiyat']:.2f} · +{r1_info['pct']:.1f}%)")
 
         puanlilar.append({
             **it,
+            "RSI": round(float(rsi_4), 1),
             "TARAMA_FIYATI": tarama_fiyati,
             "FIYAT": fiyat_canli,
             "SAAT_15M": saat_15m,
@@ -3497,14 +3504,23 @@ def akilli_top5_sec(
         })
 
     puanlilar.sort(key=lambda x: (-x["SKOR"], -len(x.get("AILELER", x["GRUPLAR"])), -x["RS_FARK"], -x["HACIM_X"], x["SEMBOL"]))
-    # Portfoy cesitlendirmesi: Top 5 icinde ayni sektorden en fazla TOP5_SEKTOR_MAX (2) hisse
+    # Portfoy cesitlendirmesi: Top 5 icinde ayni sektorden max TOP5_SEKTOR_MAX (2) hisse
+    # (ancak alternatif baska sektor hissesi >5 puan dusukse guclu adayi haksiz yere eleme)
     secilen_top5 = []
     sektor_kota = Counter()
-    for aday in puanlilar:
+    secilen_sym_set = set()
+    for i_ad, aday in enumerate(puanlilar):
         sk_ad = (aday.get("SEKTOR") or "").strip()
         if sk_ad and sektor_kota[sk_ad] >= TOP5_SEKTOR_MAX:
-            continue
+            alt_skorlar = [
+                x["SKOR"]
+                for x in puanlilar[i_ad + 1 :]
+                if x["SEMBOL"] not in secilen_sym_set and (not (x.get("SEKTOR") or "").strip() or sektor_kota[(x.get("SEKTOR") or "").strip()] < TOP5_SEKTOR_MAX)
+            ]
+            if alt_skorlar and (aday["SKOR"] - max(alt_skorlar)) <= 5:
+                continue
         secilen_top5.append(aday)
+        secilen_sym_set.add(aday["SEMBOL"])
         if sk_ad:
             sektor_kota[sk_ad] += 1
         if len(secilen_top5) >= top_n:
@@ -4403,7 +4419,7 @@ def build_full_html(
           <div class="twrap" style="margin-top:10px;"><table class="tbl">
             <thead><tr>
               <th>#</th><th>HİSSE</th><th class="num">SKOR</th><th class="num">GÜNCEL FİYAT</th>
-              <th class="num">XU100 RS</th><th>VETO SEBEBİ</th><th>GRUPLAR</th>
+              <th class="num">XU100 RS</th><th>VETO SEBEBİ</th><th>AİLELER</th>
             </tr></thead><tbody>{v_rows}</tbody></table></div>
         </details>"""
 
@@ -4788,7 +4804,7 @@ def build_full_html(
     <section class="panel panel-ai" id="top5">
       <div class="phdr">
         <div class="ptitle">🧠 FATHERPRO TOP 5 · PRO v4 SENTEZ (SKOR ≥ {TOP5_MIN_SKOR} · SEKTÖR MAX {TOP5_SEKTOR_MAX})</div>
-        <div class="pmeta">Trend (18) · Giriş/Tazelik/VCP (22) · Supertrend (12) · Momentum (12) · ADX/R:R (12) · Hacim/Aile (12) · RS (12) · Veto: <b>Likidite {veto_ozet['likidite']} · Gitmiş {veto_ozet['uzaklik']} · Direnç {veto_ozet['direnc']} · Tavan {veto_ozet['tavan']} · Endeks {veto_ozet['endeks']} · Skor&lt;{TOP5_MIN_SKOR} {veto_ozet.get('skor', 0)}</b></div>
+        <div class="pmeta">Trend (18) · Giriş/Tazelik/VCP (22) · Supertrend (12) · Momentum (12) · ADX/R:R (12) · Hacim/Aile (12) · RS (12) · Veto: <b>Likidite {veto_ozet['likidite']} · Gitmiş {veto_ozet['uzaklik']} · Direnç {veto_ozet['direnc']} · Tavan/Taban {veto_ozet['tavan']} · Endeks {veto_ozet['endeks']} · Skor&lt;{TOP5_MIN_SKOR} {veto_ozet.get('skor', 0)}</b></div>
       </div>
       <div class="t5-grid">{top5_cards_html}</div>
       {takip_html}

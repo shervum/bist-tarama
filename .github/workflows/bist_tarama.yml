@@ -8,6 +8,12 @@ on:
     # Pazartesi-Cuma, 18:24 TRT tetiklenir -> tarama.py 18:27 TRT'de (18:10 karanlik oda + 15 dk TV gecikmesi sonrasi) resmi kapanis taramasini yapar
     - cron: '24 15 * * 1-5'
   workflow_dispatch:
+    inputs:
+      force_gsheet:
+        description: 'Google E-Tablolar (Excel) simdi zorla guncellensin mi?'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -52,6 +58,7 @@ jobs:
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FORCE_GSHEET: ${{ github.event.inputs.force_gsheet || 'false' }}
         run: python tarama.py
 
       - name: İlk tespit hafızasını önbelleğe kaydet

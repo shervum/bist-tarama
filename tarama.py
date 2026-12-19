@@ -5976,9 +5976,12 @@ def google_sheets_aktar(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5
         return
 
     # 3) Kayit penceresi disinda Google Sheets API'ye hic baglanip OZET_KARNE'yi sifirlama
-    if not _gs_kayit_saati_mi(simdi_ist):
+    force_gs = os.environ.get("FORCE_GSHEET", "").strip().lower() in ("1", "true", "yes")
+    if (not force_gs) and (not _gs_kayit_saati_mi(simdi_ist)):
         print(f"[GSHEET] Saat {tr_time} (kayit saatleri: 14:16-14:44 & 18:15-19:30). API cagrisi atlandi.")
         return
+    if force_gs:
+        print(f"[GSHEET] Manuel force_gsheet=true aktif — kayit penceresi disinda guncelleniyor ({tr_time}).")
 
     try:
         import gspread

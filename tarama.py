@@ -2970,15 +2970,19 @@ def akilli_top5_sec(
         saat_15m = f15["saat"] if f15 else ""
         gunluk_pct = f15["gunluk_pct"] if f15 else None
 
-        # --- VETO 2B: TAVAN KİLİDİ KORUMASI (≥ +%9.0) ---
-        if gunluk_pct is not None and gunluk_pct >= 9.0:
-            veto_sayac["tavan"] += 1
-            veto_adaylar.append({
-                "SEMBOL": sym, "SKOR": 0, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
-                "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
-                "SEBEP": f"🔒 Tavan Kilidi (+%{gunluk_pct:.1f})",
-            })
-            continue
+        # --- VETO 2B: TAVAN KİLİDİ KORUMASI (≥ +%9.0) & SERT SATIŞ / TABAN KORUMASI (≤ -%5.0) ---
+        if isinstance(gunluk_pct, (int, float)) and np.isfinite(gunluk_pct):
+            if gunluk_pct >= 9.0:
+                veto_sayac["tavan"] += 1
+                veto_adaylar.append({
+                    "SEMBOL": sym, "SKOR": 0, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
+                    "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
+                    "SEBEP": f"🔒 Tavan Kilidi (+%{gunluk_pct:.1f})",
+                })
+                continue
+            if gunluk_pct <= -5.0:
+                veto_sayac["tavan"] += 1
+                continue
 
         # --- GÜNLÜK (1G) ANALİZ ---
         d = df_d.copy()

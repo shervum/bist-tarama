@@ -2772,6 +2772,8 @@ def main():
         mb_tv_pct = tv_it.get("gunluk_pct") if tv_it else None
         mb_res = motor_malibaba(df_1d, gunluk_pct=mb_tv_pct, xu100_20g_1d=xu100_20g_1d)
         if mb_res:
+            if sym not in rsi_haritasi and np.isfinite(mb_res["RSI14"]):
+                rsi_haritasi[sym] = round(float(mb_res["RSI14"]), 2)
             malibaba_sonuclar.append({
                 "SEMBOL": sym,
                 "MUM ZAMANI": tr_time,
@@ -3217,7 +3219,7 @@ def main():
     durum_dosyasi_kaydet(new_state, tr_time, "_site/state.json", top5_watchlist=new_watchlist, tg_state=new_tg_state, radar_history=new_radar_history)
     durum_dosyasi_kaydet(new_state, tr_time, "state.json", top5_watchlist=new_watchlist, tg_state=new_tg_state, radar_history=new_radar_history)
 
-    # --- GOOGLE E-TABLOLAR OTOMATİK AKTARIM (SADECE 14:00 & 18:15 KAPANIŞLARINDA KAYIT) ---
+    # --- GOOGLE E-TABLOLAR OTOMATİK AKTARIM (SADECE 14:17 & 18:27 KAPANIŞLARINDA KAYIT) ---
     google_sheets_aktar(
         ana_df=ana_df,
         ek_df=ek_df,
@@ -3228,6 +3230,7 @@ def main():
         rsi_haritasi=rsi_haritasi,
         tr_time=tr_time,
         simdi_ist=simdi_ist,
+        malibaba_df=malibaba_df,
     )
 
     print(
@@ -5594,6 +5597,7 @@ GSHEET_SEKMELER = [
     ("DIP_VE_EMA",     "🚀 FATHERPRO · DİP TARAMA & EMA SIKIŞMA (4S)",         (2, 132, 199)),
     ("TD_SEQUENTIAL",  "🎯 FATHERPRO · TD SEQUENTIAL (9-13-9 & T-AL)",         (5, 150, 105)),
     ("KARMA_TARAMA",   "🧪 FATHERPRO · KARMA TARAMA (VCP · 1G ÜÇLÜ · 4S)",    (124, 58, 237)),
+    ("MALIBABA",       "🔥 FATHERPRO · MALİBABA PRO (1G EMA34 -%0.5..+%3.5)", (101, 163, 13)),
 ]
 
 
@@ -5787,6 +5791,7 @@ def _gs_ozet_karne_hazirla(sh, sep: str, tr_time: str):
         ("DIP_VE_EMA",     "🚀 DİP TARAMA & EMA SIKIŞMA"),
         ("TD_SEQUENTIAL",  "🎯 TD SEQUENTIAL"),
         ("KARMA_TARAMA",   "🧪 KARMA TARAMA (VCP · 1G Üçlü · 4S)"),
+        ("MALIBABA",       "🔥 MALİBABA PRO (1G EMA34)"),
     ]
 
     for idx, (sekme, ad) in enumerate(gorunen_isimler, start=3):
@@ -5815,7 +5820,7 @@ def _gs_ozet_karne_hazirla(sh, sep: str, tr_time: str):
         f'=IF(COUNT(H3:H{t_row - 1})>0{sep}MIN(H3:H{t_row - 1}){sep}"")',
     ])
 
-    not_satiri = [["ℹ️ Kayıtlar yalnızca 14:00 ve 18:27 resmi kapanışlarında otomatik eklenir. Genel Ort. Fark % hisse sayısına göre ağırlıklı hesaplanır.", "", "", "", "", "", "", ""]]
+    not_satiri = [["ℹ️ Kayıtlar yalnızca 14:17 ve 18:27 resmi kapanışlarında otomatik eklenir. Genel Ort. Fark % hisse sayısına göre ağırlıklı hesaplanır.", "", "", "", "", "", "", ""]]
 
     # ws.clear() kullanmadan dogrudan uzerine yaz (API hatasinda karne bos kalmaz)
     _gs_guvenli_guncelle(ws, f"A1:H{t_row + 2}", banner + baslik + satirlar + [[""] * 8] + not_satiri)
@@ -5840,7 +5845,7 @@ def _gs_ozet_karne_hazirla(sh, sep: str, tr_time: str):
         },
         {"unmergeCells": {"range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 8}}},
         {"mergeCells": {"range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 8}, "mergeType": "MERGE_ALL"}},
-        {"unmergeCells": {"range": {"sheetId": sid, "startRowIndex": t_row + 1, "endRowIndex": t_row + 2, "startColumnIndex": 0, "endColumnIndex": 8}}},
+        {"unmergeCells": {"range": {"sheetId": sid, "startRowIndex": 2, "endRowIndex": t_row + 3, "startColumnIndex": 0, "endColumnIndex": 8}}},
         {"mergeCells": {"range": {"sheetId": sid, "startRowIndex": t_row + 1, "endRowIndex": t_row + 2, "startColumnIndex": 0, "endColumnIndex": 8}, "mergeType": "MERGE_ALL"}},
         {"updateDimensionProperties": {"range": {"sheetId": sid, "dimension": "ROWS", "startIndex": 0, "endIndex": 1}, "properties": {"pixelSize": 44}, "fields": "pixelSize"}},
         {"updateDimensionProperties": {"range": {"sheetId": sid, "dimension": "ROWS", "startIndex": 1, "endIndex": 2}, "properties": {"pixelSize": 32}, "fields": "pixelSize"}},
@@ -5863,7 +5868,7 @@ def _gs_ozet_karne_hazirla(sh, sep: str, tr_time: str):
     sh.batch_update({"requests": istekler})
 
 
-def _gs_grup_kayitlarini_hazirla(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5_list, rsi_haritasi, tr_time) -> dict:
+def _gs_grup_kayitlarini_hazirla(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5_list, rsi_haritasi, tr_time, malibaba_df=None) -> dict:
     # 0) TOP 5 (FATHERPRO PRO v4 Top 5 listesi)
     top5_k = []
     for it in top5_list:
@@ -5935,6 +5940,24 @@ def _gs_grup_kayitlarini_hazirla(ana_df, ek_df, dk_results, td_sonuclar, ortak_l
                 "RSI": round(float(r["RSI14"]), 2),
             })
 
+    # 6) MALIBABA PRO (1G EMA34 -%0.5..+%3.5)
+    mb_k = []
+    if malibaba_df is not None and not malibaba_df.empty:
+        for _, r in malibaba_df.iterrows():
+            s = str(r["SEMBOL"]).strip().upper()
+            onay_ek = f" · {r['DIGER ONAY']}" if str(r.get("DIGER ONAY", "")).strip() else ""
+            st_mb = (
+                f"[{int(r.get('SKOR', 0))}/100 {r.get('DERECE', '')}] {r.get('DURUM', '')} · "
+                f"EMA34 {float(r.get('EMA34 FARK %', 0.0)):+.2f}% · {float(r.get('RR 60G', 0.0)):.1f}R{onay_ek}"
+            )
+            mb_k.append({
+                "MUM": str(r["MUM ZAMANI"]).strip(),
+                "SEMBOL": s,
+                "STRATEJILER": [st_mb],
+                "FIYAT": float(r["FIYAT"]),
+                "RSI": round(float(r["RSI14"]), 1),
+            })
+
     return {
         "TOP 5": top5_k,
         "ORTAK_CIKANLAR": ortak_k,
@@ -5942,10 +5965,11 @@ def _gs_grup_kayitlarini_hazirla(ana_df, ek_df, dk_results, td_sonuclar, ortak_l
         "DIP_VE_EMA": dip_k,
         "TD_SEQUENTIAL": td_k,
         "KARMA_TARAMA": ek_k,
+        "MALIBABA": mb_k,
     }
 
 
-def google_sheets_aktar(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5_list, rsi_haritasi, tr_time, simdi_ist):
+def google_sheets_aktar(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5_list, rsi_haritasi, tr_time, simdi_ist, malibaba_df=None):
     creds_raw = os.environ.get("GOOGLE_CREDENTIALS_JSON", "").strip()
     if not creds_raw:
         print("[GSHEET] GOOGLE_CREDENTIALS_JSON tanimli degil, aktarim atlandi.")
@@ -5953,7 +5977,7 @@ def google_sheets_aktar(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5
 
     # 3) Kayit penceresi disinda Google Sheets API'ye hic baglanip OZET_KARNE'yi sifirlama
     if not _gs_kayit_saati_mi(simdi_ist):
-        print(f"[GSHEET] Saat {tr_time} (kayit saatleri: 14:16-14:50 & 18:15-19:30). API cagrisi atlandi.")
+        print(f"[GSHEET] Saat {tr_time} (kayit saatleri: 14:16-14:44 & 18:15-19:30). API cagrisi atlandi.")
         return
 
     try:
@@ -6026,7 +6050,7 @@ def google_sheets_aktar(ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5
                 print(f"[GSHEET] Eski sekme silinirken uyari: {e}")
 
         grup_verileri = _gs_grup_kayitlarini_hazirla(
-            ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5_list, rsi_haritasi, tr_time
+            ana_df, ek_df, dk_results, td_sonuclar, ortak_list, top5_list, rsi_haritasi, tr_time, malibaba_df=malibaba_df
         )
 
         ozet_log = []

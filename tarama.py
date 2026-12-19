@@ -93,6 +93,7 @@ MALIBABA_RSI_ALT = 50.0
 MALIBABA_RSI_UST = 62.0
 MALIBABA_MUM_GUCU_MIN = 0.65
 MALIBABA_MAX_GUN = 3
+MALIBABA_MAX_GUNLUK_PCT = 5.0
 
 HACIM_ORT_PERIYOT = 20
 ANA_HACIM_FILTRESI_AKTIF = False
@@ -1974,7 +1975,7 @@ def motor_gunluk_dipboom(df_1d: pd.DataFrame, kapanis_modu: bool = False) -> Opt
     }
 
 
-def motor_malibaba(df_1d: pd.DataFrame) -> Optional[dict]:
+def motor_malibaba(df_1d: pd.DataFrame, gunluk_pct=None) -> Optional[dict]:
     """
     MALİBABA (1G):
     - Gunluk Close, EMA34'e gore -%0.50 .. +%3.50 araliginda
@@ -1982,6 +1983,7 @@ def motor_malibaba(df_1d: pd.DataFrame) -> Optional[dict]:
     - Gunluk Close > EMA20
     - Gunluk RSI(14) 50..62 bandinda ve onceki gune gore yukseliyor
     - Tok yesil mum: Close > Open ve kapanis gucu >= 0.65
+    - Gunluk yukselis <= +%5.0 (kovalama / tavan engeli)
     """
     if df_1d is None or len(df_1d) < 40:
         return None
@@ -1991,6 +1993,10 @@ def motor_malibaba(df_1d: pd.DataFrame) -> Optional[dict]:
     op = float(cur["Open"])
     pc = float(prev["Close"])
     if not all(np.isfinite(v) and v > 0 for v in [c, op, pc]) or c <= op:
+        return None
+    g_pct_yf = (c / pc - 1.0) * 100.0
+    g_pct_eff = float(gunluk_pct) if (isinstance(gunluk_pct, (int, float)) and np.isfinite(gunluk_pct)) else g_pct_yf
+    if g_pct_eff > MALIBABA_MAX_GUNLUK_PCT:
         return None
     kg = _mum_kapanis_gucu(cur)
     if kg < MALIBABA_MUM_GUCU_MIN:
@@ -2698,7 +2704,8 @@ def main():
         vcp_res = motor_gunluk_vcp(df_1d, kapanis_modu=kapanis_modu)
         uclu_res = motor_gunluk_uclu_uyanis(df_1d, kapanis_modu=kapanis_modu)
         dipboom_res = motor_gunluk_dipboom(df_1d, kapanis_modu=kapanis_modu)
-        mb_res = motor_malibaba(df_1d)
+        mb_tv_pct = tv_it.get("gunluk_pct") if tv_it else None
+        mb_res = motor_malibaba(df_1d, gunluk_pct=mb_tv_pct)
         if mb_res:
             malibaba_sonuclar.append({
                 "SEMBOL": sym,
@@ -2919,8 +2926,14 @@ def main():
             mb_yeni_list.append(mb_yeni)
         malibaba_df["_yeni_mb"] = mb_yeni_list
 
-    # --- ORTAK ÇIKANLAR VE PRO v3 MTF TOP 5 SKORLAMA ---
-    tum_birlesik = _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time)
+    # --- ORTAK ÇIKANLAR (MALİBABA DAHİL) VE TOP 5 SKORLAMA ---
+    tum_birlesik = _gs_tum_sinyalleri_birlestir(
+        ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time, malibaba_df=malibaba_df
+    )
+    # Top 5 havuzu simdilik MALİBABA haric tutulur (mevcut PRO v4 dengesi korunur)
+    tum_birlesik_top5 = _gs_tum_sinyalleri_birlestir(
+        ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time
+    )
 
     # Sembol bazli kesintisiz ilk tespit saati & fiyati (ORTAK ve TOP 5 icin)
     onceki_var = bool(prev_state)
@@ -2960,6 +2973,7 @@ def main():
         ("TD_1G:", "TD 1G"),
         ("TD_1H:", "TD 1H"),
         ("KARMA:", "Karma"),
+        ("MALIBABA:", "MALİBABA"),
     ]
     for sym_d in taramadan_dusenler:
         p_adlar = [lbl for pref, lbl in panel_etiket_map if f"{pref}{sym_d}" in prev_state]
@@ -2982,12 +2996,20 @@ def main():
 
     print(f"   [STATE] Onceki hafiza: {len(prev_state)} kayit | Korunan aktif tespit: {korunan_sayac} | Yeni giren: {len(yeni_girenler)} | Dusen: {len(taramadan_dusenler)} | Aktif: {len(new_state)}")
 
+    # tum_birlesik_top5 icinde ilk tespit saati/fiyati ve meta alanlarini esitle
+    birlesik_map = {x["SEMBOL"]: x for x in tum_birlesik}
+    for xt in tum_birlesik_top5:
+        xm = birlesik_map.get(xt["SEMBOL"])
+        if xm:
+            for k_cp in ("MUM", "FIYAT", "YENI_MI", "SEKTOR", "FIYAT_15M", "SAAT_15M", "GUNLUK_PCT"):
+                xt[k_cp] = xm[k_cp]
+
     ortak_list = sorted(
         [x for x in tum_birlesik if len(x.get("AILELER", [])) >= 2],
         key=lambda x: (-len(x.get("AILELER", [])), -len(x["STRATEJILER"]), x["SEMBOL"]),
     )
     top5_list, veto_ozet, veto_adaylar = akilli_top5_sec(
-        tum_birlesik,
+        tum_birlesik_top5,
         skor_verisi_haritasi,
         df_1d_cache,
         fiyat_15m_map,
@@ -4395,7 +4417,7 @@ def build_full_html(
           </table>
         </div>"""
     else:
-        mb_tablo = '<div class="empty">Bu taramada MALİBABA kriterlerine (1G EMA34 -%0.5..+%3.5 · EMA20 üstü · RSI 50–62↑ · Mum gücü ≥0.65) uyan hisse bulunamadı.</div>'
+        mb_tablo = '<div class="empty">Bu taramada MALİBABA kriterlerine (1G EMA34 -%0.5..+%3.5 · EMA20 üstü · RSI 50–62↑ · Mum gücü ≥0.65 · Günlük ≤+%5) uyan hisse bulunamadı.</div>'
 
     ek_rows = ""
     if ek_n > 0:
@@ -5132,7 +5154,7 @@ def build_full_html(
     <section class="panel panel-lime" id="malibaba">
       <div class="phdr">
         <div class="ptitle">🔥 MALİBABA · 1G EMA34 TAZE KALKIŞ &amp; ÇİZGİDE (-%0.5 .. +%3.5)</div>
-        <div class="pmeta">1G EMA34: -{abs(MALIBABA_EMA34_MIN_PCT):.1f}% .. +%{MALIBABA_EMA34_MAX_PCT:.1f} · 1–{MALIBABA_MAX_GUN}. Gün veya Çizgide · 1G EMA20 Üstü · RSI {MALIBABA_RSI_ALT:.0f}–{MALIBABA_RSI_UST:.0f}↑ · Tok Yeşil Mum (≥{MALIBABA_MUM_GUCU_MIN:.2f})</div>
+        <div class="pmeta">1G EMA34: -{abs(MALIBABA_EMA34_MIN_PCT):.1f}% .. +%{MALIBABA_EMA34_MAX_PCT:.1f} · 1–{MALIBABA_MAX_GUN}. Gün veya Çizgide · 1G EMA20 Üstü · RSI {MALIBABA_RSI_ALT:.0f}–{MALIBABA_RSI_UST:.0f}↑ · Mum Gücü ≥{MALIBABA_MUM_GUCU_MIN:.2f} · Günlük ≤+%{MALIBABA_MAX_GUNLUK_PCT:g}</div>
       </div>
       <div class="kpis">
         <div class="kpi"><div class="kl">Toplam Aday</div><div class="kv" style="color:#a3e635;">{mb_n}</div></div>
@@ -5214,7 +5236,7 @@ def build_full_html(
 # 9) GOOGLE E-TABLOLAR OTOMATİK AKTARIM (6 AYRI SEKME + ÖZET KARNE)
 # =====================================================================
 
-GRUP_SIRASI = ["ANA", "DÜŞEN", "TD", "KARMA"]
+GRUP_SIRASI = ["ANA", "DÜŞEN", "TD", "KARMA", "MALİBABA"]
 
 
 def _gs_renk(r, g, b):
@@ -5310,13 +5332,13 @@ def _strateji_aileleri_bul(stratejiler: list) -> list:
             aileler.add("SIKIŞMA")
         if ("DÜŞEN" in u) or ("DUSEN" in u):
             aileler.add("KIRILIM")
-        if ("PULLBACK" in u) or ("ÜÇLÜ" in u) or ("UCLU" in u) or ("LİDER" in u) or ("LIDER" in u) or ("(RS)" in u):
+        if ("PULLBACK" in u) or ("ÜÇLÜ" in u) or ("UCLU" in u) or ("LİDER" in u) or ("LIDER" in u) or ("(RS)" in u) or ("MALİBABA" in u) or ("MALIBABA" in u):
             aileler.add("TREND & RS")
     return [a for a in AILE_SIRASI if a in aileler]
 
 
-def _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time) -> list:
-    """4 grubu (ANA, DUSEN, TD, KARMA) sembol bazinda tek satirda birlestirir ve bagimsiz aileleri hesaplar."""
+def _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time, malibaba_df=None) -> list:
+    """5 grubu (ANA, DUSEN, TD, KARMA, MALİBABA) sembol bazinda tek satirda birlestirir ve bagimsiz aileleri hesaplar."""
     birlesik = {}
 
     def ekle(sembol: str, grup: str, stratejiler: list, fiyat: float, mum: str):
@@ -5364,6 +5386,13 @@ def _gs_tum_sinyalleri_birlestir(ana_df, ek_df, dk_results, td_sonuclar, rsi_har
         for _, r in ek_df.iterrows():
             st_list = [x.strip() for x in str(r["STRATEJILER"]).split("+") if x.strip()]
             ekle(str(r["SEMBOL"]), "KARMA", st_list, float(r["FIYAT"]), str(r["MUM ZAMANI"]))
+
+    # 5) MALİBABA GRUBU (1G EMA34 Taze Kalkis / Cizgide)
+    if malibaba_df is not None and not malibaba_df.empty:
+        for _, r in malibaba_df.iterrows():
+            dur_lbl = str(r.get("DURUM", "")).strip()
+            st_lbl = f"MALİBABA ({dur_lbl})" if dur_lbl else "MALİBABA"
+            ekle(str(r["SEMBOL"]), "MALİBABA", [st_lbl], float(r["FIYAT"]), str(r["MUM ZAMANI"]))
 
     sonuc = []
     for item in birlesik.values():

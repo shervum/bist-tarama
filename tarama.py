@@ -507,6 +507,7 @@ def _state_ayristir(data: dict) -> tuple:
     raw_active = data.get("active", {}) if isinstance(data.get("active"), dict) else {}
     raw_tg = data.get("tg_state", {}) if isinstance(data.get("tg_state"), dict) else {}
     wl = data.get("top5_watchlist", {}) if isinstance(data.get("top5_watchlist"), dict) else {}
+    rh = data.get("radar_history", []) if isinstance(data.get("radar_history"), list) else []
 
     temiz_active = {}
     temiz_tg = dict(raw_tg)
@@ -515,11 +516,11 @@ def _state_ayristir(data: dict) -> tuple:
             temiz_tg.setdefault(k, v)
         else:
             temiz_active[k] = v
-    return temiz_active, temiz_tg, wl
+    return temiz_active, temiz_tg, wl, rh
 
 
 def onceki_durum_yukle() -> tuple:
-    """Yerel cache ve canli GitHub Pages state.json kaynaklarindan (active, tg_state, top5_watchlist) yukler."""
+    """Yerel cache ve canli GitHub Pages state.json kaynaklarindan (active, tg_state, top5_watchlist, radar_history) yukler."""
     adaylar = []
 
     if os.path.exists("state.json"):
@@ -527,10 +528,10 @@ def onceki_durum_yukle() -> tuple:
             with open("state.json", "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict) and isinstance(data.get("active"), dict):
-                act, tg_s, wl = _state_ayristir(data)
+                act, tg_s, wl, rh = _state_ayristir(data)
                 ts = _state_zamani_coz(data.get("updated_at"))
-                if ts > datetime.min or act or tg_s or wl:
-                    adaylar.append((ts, "cache", act, tg_s, wl))
+                if ts > datetime.min or act or tg_s or wl or rh:
+                    adaylar.append((ts, "cache", act, tg_s, wl, rh))
         except Exception:
             pass
 
@@ -544,18 +545,18 @@ def onceki_durum_yukle() -> tuple:
             if r.status_code == 200:
                 data = r.json()
                 if isinstance(data, dict) and isinstance(data.get("active"), dict):
-                    act, tg_s, wl = _state_ayristir(data)
+                    act, tg_s, wl, rh = _state_ayristir(data)
                     ts = _state_zamani_coz(data.get("updated_at"))
-                    if ts > datetime.min or act or tg_s or wl:
-                        adaylar.append((ts, "pages", act, tg_s, wl))
+                    if ts > datetime.min or act or tg_s or wl or rh:
+                        adaylar.append((ts, "pages", act, tg_s, wl, rh))
                 break
         except Exception:
             time.sleep(1.0)
 
     if not adaylar:
-        return {}, {}, {}
+        return {}, {}, {}, []
     adaylar.sort(key=lambda x: x[0], reverse=True)
-    return adaylar[0][2], adaylar[0][3], adaylar[0][4]
+    return adaylar[0][2], adaylar[0][3], adaylar[0][4], adaylar[0][5]
 
 
 def durum_dosyasi_kaydet(
@@ -564,18 +565,21 @@ def durum_dosyasi_kaydet(
     yol: str = "_site/state.json",
     top5_watchlist: dict = None,
     tg_state: dict = None,
+    radar_history: list = None,
 ):
-    """Aktif tarama sinyalleri, Telegram durumu ve Top 5 takip radarini ayri alanlar halinde kaydeder."""
+    """Aktif tarama sinyalleri, Telegram durumu, Top 5 takip radari ve kapanis karnesini kaydeder."""
     os.makedirs(os.path.dirname(yol) or ".", exist_ok=True)
     temiz_active = {k: v for k, v in (aktif_durum or {}).items() if not str(k).startswith("TG_")}
     wl = top5_watchlist if isinstance(top5_watchlist, dict) else {}
     tgs = tg_state if isinstance(tg_state, dict) else {}
+    rh = list(radar_history[-50:]) if isinstance(radar_history, list) else []
     payload = {
         "updated_at": tr_time,
         "count": len(temiz_active),
         "active": temiz_active,
         "tg_state": tgs,
         "top5_watchlist": wl,
+        "radar_history": rh,
     }
     with open(yol, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
@@ -2664,7 +2668,7 @@ def main():
     ek_df = pd.DataFrame(ek_sonuclar).sort_values(by=["_ana_var", "_adet", "HACIM ORANI"], ascending=[False, False, False]).reset_index(drop=True) if ek_sonuclar else pd.DataFrame()
 
     # --- TAZE GÜNCEL FİYAT, HAFIZA VE TOP 5 TAKİP RADARI (STATE.JSON) ---
-    prev_state, prev_tg_state, prev_watchlist = onceki_durum_yukle()
+    prev_state, prev_tg_state, prev_watchlist, prev_radar_history = onceki_durum_yukle()
     aday_set = set()
     if not ana_df.empty:
         aday_set.update(ana_df["SEMBOL"].astype(str).tolist())
@@ -2787,15 +2791,39 @@ def main():
             x["SAAT_15M"] = ""
             x["GUNLUK_PCT"] = None
 
-    # Bir onceki taramada aktif olup bu taramada sartlari bozularak dusenler
+    # Bir onceki taramada aktif olup bu taramada sartlari bozularak dusenler (+ hangi panelden dustugu)
     onceki_semboller = {k.split(":", 1)[1] for k in prev_state.keys() if k.startswith("ANY:")}
     simdiki_semboller = {x["SEMBOL"] for x in tum_birlesik}
     taramadan_dusenler = sorted(onceki_semboller - simdiki_semboller) if onceki_var else []
+    dusen_panel_harita = {}
+    panel_etiket_map = [
+        ("ANA:", "Dip/EMA"),
+        ("DK_1S:", "Düşen 1S"),
+        ("DK_4S:", "Düşen 4S"),
+        ("DK_GÜNLÜK:", "Düşen 1G"),
+        ("DK_HAFTALIK:", "Düşen 1H"),
+        ("TD_1G:", "TD 1G"),
+        ("TD_1H:", "TD 1H"),
+        ("KARMA:", "Karma"),
+    ]
+    for sym_d in taramadan_dusenler:
+        p_adlar = [lbl for pref, lbl in panel_etiket_map if f"{pref}{sym_d}" in prev_state]
+        if p_adlar:
+            dusen_panel_harita[sym_d] = ", ".join(p_adlar[:2]) + ("+" if len(p_adlar) > 2 else "")
     yeni_girenler = sorted(set(yeni_girenler))
 
-    # Sicak sektorler (taramada en cok sinyal ureten ilk 6 sektor)
+    # Sicak sektorler (taramada en cok sinyal ureten ilk 6 sektor + sektor ort. XU100 RS)
     sektor_sayac = Counter(x["SEKTOR"] for x in tum_birlesik if x.get("SEKTOR"))
     sicak_sektorler = sektor_sayac.most_common(6)
+    sektor_rs_map = {}
+    for sek_ad, _ in sicak_sektorler:
+        rs_degerler = [
+            float(mv["rs_fark"])
+            for sym_k, mv in skor_verisi_haritasi.items()
+            if sektor_map.get(sym_k) == sek_ad and isinstance(mv.get("rs_fark"), (int, float)) and np.isfinite(mv["rs_fark"])
+        ]
+        if rs_degerler:
+            sektor_rs_map[sek_ad] = round(sum(rs_degerler) / len(rs_degerler), 1)
 
     print(f"   [STATE] Onceki hafiza: {len(prev_state)} kayit | Korunan aktif tespit: {korunan_sayac} | Yeni giren: {len(yeni_girenler)} | Dusen: {len(taramadan_dusenler)} | Aktif: {len(new_state)}")
 
@@ -2833,6 +2861,23 @@ def main():
     )
     print(f"   [TAKIP RADARI] Aktif/Gunluk Izlenen: {len(takip_listesi)} | Yeni Seviye Olayi: {len(takip_olaylari)}")
 
+    # Mini Karne gecmisi (STOP/HEDEF kapanislarini tek seferlik kaydeder, son 50 kayit tutulur)
+    new_radar_history = list(prev_radar_history) if isinstance(prev_radar_history, list) else []
+    mevcut_rh_keys = {(r.get("sembol"), r.get("durum"), str(r.get("tarih", ""))[:10]) for r in new_radar_history if isinstance(r, dict)}
+    for ev in takip_olaylari:
+        if ev.get("tip") in ("STOP", "HEDEF"):
+            rec = ev["rec"]
+            rh_k = (rec["sembol"], ev["tip"], tr_time[:10])
+            if rh_k not in mevcut_rh_keys:
+                new_radar_history.append({
+                    "sembol": rec["sembol"],
+                    "durum": ev["tip"],
+                    "fark_pct": round(float(rec.get("fark_pct", 0.0)), 2),
+                    "tarih": tr_time,
+                })
+                mevcut_rh_keys.add(rh_k)
+    new_radar_history = new_radar_history[-50:]
+
     # --- HTML & STATE.JSON OLUŞTUR ---
     html_icerik = build_full_html(
         ana_df=ana_df, ek_df=ek_df, dk_results=dk_results, dk_multi=dk_multi,
@@ -2849,6 +2894,9 @@ def main():
         xu100_fiyat=xu100_fiyat, xu100_gunluk=xu100_gunluk,
         seans_durum=seans_durum, kaynak_kod=kaynak_kod, kapsama=kapsama,
         hafta_ici_gecici=hafta_ici_gecici,
+        sektor_rs_map=sektor_rs_map,
+        dusen_panel_harita=dusen_panel_harita,
+        radar_history=new_radar_history,
     )
 
     # Once canli web panelini yaz; Telegram hatasi olursa site yayini ve state kaydi etkilenmez
@@ -2876,8 +2924,8 @@ def main():
         new_tg_state.update(prev_tg_state)
         print(f"[TG] Beklenmeyen hata (site ve state korundu): {e}")
 
-    durum_dosyasi_kaydet(new_state, tr_time, "_site/state.json", top5_watchlist=new_watchlist, tg_state=new_tg_state)
-    durum_dosyasi_kaydet(new_state, tr_time, "state.json", top5_watchlist=new_watchlist, tg_state=new_tg_state)
+    durum_dosyasi_kaydet(new_state, tr_time, "_site/state.json", top5_watchlist=new_watchlist, tg_state=new_tg_state, radar_history=new_radar_history)
+    durum_dosyasi_kaydet(new_state, tr_time, "state.json", top5_watchlist=new_watchlist, tg_state=new_tg_state, radar_history=new_radar_history)
 
     # --- GOOGLE E-TABLOLAR OTOMATİK AKTARIM (SADECE 14:00 & 18:15 KAPANIŞLARINDA KAYIT) ---
     google_sheets_aktar(
@@ -3741,8 +3789,45 @@ def build_full_html(
     td_ok_1d, td_ok_1w, tamamlanan_gun, toplam_hisse, elenen_aylik_30, elenen_likidite,
     tr_time, gecen_sure, xu100_20b, xu100_fiyat, xu100_gunluk,
     seans_durum, kaynak_kod, kapsama, hafta_ici_gecici,
+    sektor_rs_map=None, dusen_panel_harita=None, radar_history=None,
 ):
     yeni_set = set(yeni_girenler)
+    sektor_rs_map = sektor_rs_map if isinstance(sektor_rs_map, dict) else {}
+    dusen_panel_harita = dusen_panel_harita if isinstance(dusen_panel_harita, dict) else {}
+    radar_history = radar_history if isinstance(radar_history, list) else []
+
+    def _rr_bar_html(stop_f, guncel_f, hedef_f, compact: bool = False) -> str:
+        try:
+            sf, gf, hf = float(stop_f), float(guncel_f), float(hedef_f)
+        except Exception:
+            return ""
+        if not all(np.isfinite(v) and v > 0 for v in (sf, gf, hf)) or hf <= sf:
+            return ""
+        pos = max(0.0, min(100.0, (gf - sf) / (hf - sf) * 100.0))
+        if pos < 25.0:
+            clr = "#fb7185"
+        elif pos > 70.0:
+            clr = "#34d399"
+        else:
+            clr = "#22d3ee"
+        tip = f"Stop {sf:.2f} · Güncel {gf:.2f} (%{pos:.0f} yol) · Hedef {hf:.2f}"
+        if compact:
+            return (
+                f'<div class="rr-bar-mini" title="{tip}">'
+                f'<div class="rr-fill" style="width:{pos:.1f}%;background:{clr};"></div>'
+                f'<div class="rr-dot" style="left:{pos:.1f}%;background:{clr};"></div>'
+                f'</div>'
+            )
+        return (
+            f'<div class="rr-bar-wrap" title="{tip}">'
+            f'<span class="rr-lbl rr-stop">Stop {sf:.2f}</span>'
+            f'<div class="rr-track">'
+            f'<div class="rr-fill" style="width:{pos:.1f}%;background:{clr};"></div>'
+            f'<div class="rr-dot" style="left:{pos:.1f}%;background:{clr};"></div>'
+            f'</div>'
+            f'<span class="rr-lbl rr-tgt">Hedef {hf:.2f}</span>'
+            f'</div>'
+        )
 
     def yeni_rozet(sym: str) -> str:
         return ' <span class="badge-new">🆕 YENİ</span>' if sym in yeni_set else ""
@@ -3815,10 +3900,15 @@ def build_full_html(
 
     breadth_html = ""
     if b_top > 0:
-        sektor_chips = "".join(
-            f'<span class="sec-pill">{html.escape(str(ad), quote=True)} <b>{cnt}</b></span>'
-            for ad, cnt in sicak_sektorler
-        )
+        sektor_chip_list = []
+        for ad, cnt in sicak_sektorler:
+            rs_ek = ""
+            if ad in sektor_rs_map:
+                rs_v = sektor_rs_map[ad]
+                rs_cls = "dist-pos" if rs_v > 0 else ("dist-neg" if rs_v < 0 else "dist-flat")
+                rs_ek = f' <span class="{rs_cls}" style="font-size:10.5px;margin-left:3px;">{rs_v:+.1f}%</span>'
+            sektor_chip_list.append(f'<span class="sec-pill">{html.escape(str(ad), quote=True)} <b>{cnt}</b>{rs_ek}</span>')
+        sektor_chips = "".join(sektor_chip_list)
         sektor_bolum = f'<div class="mkt-sec-row"><span class="mkt-blbl">🔥 Sıcak Sektörler:</span> {sektor_chips}</div>' if sektor_chips else ""
         breadth_html = f"""
         <div class="mkt-breadth">
@@ -3844,7 +3934,12 @@ def build_full_html(
         )
         dusen_part = ""
         if taramadan_dusenler:
-            d_list = " · ".join(f'<a href="https://tr.tradingview.com/chart/?symbol=BIST:{s}&interval=D" target="_blank" rel="noopener noreferrer" class="drop-link">{s}</a>' for s in taramadan_dusenler[:30])
+            d_items = []
+            for s in taramadan_dusenler[:30]:
+                p_not = dusen_panel_harita.get(s, "")
+                p_html = f' <span style="color:#71717a;font-size:11px;">({html.escape(p_not, quote=True)})</span>' if p_not else ""
+                d_items.append(f'<a href="https://tr.tradingview.com/chart/?symbol=BIST:{s}&interval=D" target="_blank" rel="noopener noreferrer" class="drop-link">{s}</a>{p_html}')
+            d_list = " · ".join(d_items)
             dusen_part = f"""
             <details class="drop-details">
               <summary>❌ Önceki Taramadan Düşenler ({len(taramadan_dusenler)} hisse) — görmek için tıkla</summary>
@@ -4196,6 +4291,7 @@ def build_full_html(
                 <div><span>📊 RSI / Hacim / RS:</span> <b>{rsi_txt}</b> · {it['HACIM_X']:.1f}x ({it['HACIM_M']:.1f}M ₺{akum_ek}) · RS {it['RS_FARK']:+.1f}%</div>
               </div>
               {t5_sr_html}
+              {_rr_bar_html(it['STOP_FIYAT'], it['FIYAT'], it['HEDEF_FIYAT'], compact=False)}
               <div class="t5-groups">{g_pills} <span class="sub" style="margin-left:6px;">{" · ".join(it['STRATEJILER'])}</span></div>
               <div class="t5-comment">💡 <b>Özet:</b> {arti_str}</div>
               {uyari_html}
@@ -4244,6 +4340,7 @@ def build_full_html(
                 tk_gp_r = round(float(tk_gp), 2)
                 tk_gp_cls = "dist-pos" if tk_gp_r > 0 else ("dist-neg" if tk_gp_r < 0 else "dist-flat")
                 tk_gp_html = f' <span class="{tk_gp_cls}">(Gün: {tk_gp_r:+.2f}%)</span>'
+            tk_bar = _rr_bar_html(tk.get("stop"), t_sf, tk.get("hedef"), compact=True) if t_dur == "AKTİF" else ""
             tk_rows += f"""
             <tr data-sym="{t_sym}">
               <td>{make_tv_link(t_sym)} {sektor_etiket(t_sym)}<div class="sub">{tk.get('setup_tip', '')}</div></td>
@@ -4253,13 +4350,22 @@ def build_full_html(
               <td class="num" style="color:#fb7185;">{t_r1}</td>
               <td class="num sub">{t_st}</td>
               <td class="num sub">{t_hd}</td>
-              <td>{dur_b}</td>
+              <td>{dur_b}{tk_bar}</td>
             </tr>"""
+        rh_hedef = sum(1 for r in radar_history if isinstance(r, dict) and r.get("durum") == "HEDEF")
+        rh_stop = sum(1 for r in radar_history if isinstance(r, dict) and r.get("durum") == "STOP")
+        rh_pcts = [float(r["fark_pct"]) for r in radar_history if isinstance(r, dict) and isinstance(r.get("fark_pct"), (int, float)) and np.isfinite(r["fark_pct"])]
+        if (rh_hedef + rh_stop) > 0:
+            rh_ort = sum(rh_pcts) / len(rh_pcts) if rh_pcts else 0.0
+            rh_cls = "dist-pos" if rh_ort > 0 else ("dist-neg" if rh_ort < 0 else "dist-flat")
+            karne_html = f'<span class="radar-karne">🎯 <b>{rh_hedef}</b> Hedef · 🛑 <b>{rh_stop}</b> Stop · Ort. <b class="{rh_cls}">{rh_ort:+.2f}%</b></span>'
+        else:
+            karne_html = '<span class="sub">Top 5\'ten düşen hisseler 5 iş günü D1 · R1 · Stop · Hedef alarmlı izlenir</span>'
         takip_html = f"""
         <div class="radar-box">
           <div class="radar-hdr">
             <span>📡 TOP 5 TAKİP RADARI ({len(takip_listesi)} Hisse · {TOP5_TAKIP_IS_GUNU} İş Günü Canlı Seviye Takibi)</span>
-            <span class="sub">Top 5'ten düşen hisseler D1 Destek · R1 Direnç · Stop · Hedef için Telegram alarmlı izlenir</span>
+            {karne_html}
           </div>
           <div class="twrap"><table class="tbl">
             <thead><tr>
@@ -4582,6 +4688,20 @@ def build_full_html(
     @media (max-width: 900px) {{ .sr-strip {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
     .ortak-sr-row:hover {{ background: transparent !important; }}
     .t5-sr {{ margin-top: 0; margin-bottom: 10px; padding-top: 0; border-top: none; }}
+    .rr-bar-wrap {{ display: flex; align-items: center; gap: 10px; margin: 4px 0 10px; }}
+    .rr-lbl {{ font-size: 10.5px; font-family: "JetBrains Mono", monospace; font-weight: 600; white-space: nowrap; }}
+    .rr-stop {{ color: #fb7185; }}
+    .rr-tgt {{ color: #34d399; }}
+    .rr-track {{ position: relative; flex: 1; height: 5px; border-radius: 99px; background: rgba(255,255,255,.08); }}
+    .rr-bar-mini {{ position: relative; width: 100%; max-width: 118px; height: 4px; border-radius: 99px; background: rgba(255,255,255,.09); margin-top: 5px; }}
+    .rr-fill {{ position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; opacity: 0.72; }}
+    .rr-dot {{ position: absolute; top: 50%; width: 9px; height: 9px; border-radius: 50%; transform: translate(-50%, -50%); border: 1.5px solid #09090b; box-shadow: 0 0 6px rgba(0,0,0,.6); }}
+    .rr-bar-mini .rr-dot {{ width: 7px; height: 7px; border-width: 1px; }}
+    .radar-karne {{ font-size: 11.5px; color: #e4e4e7; background: rgba(255,255,255,.04); border: 1px solid var(--border); padding: 3px 10px; border-radius: 99px; font-weight: 600; }}
+    .risk-pill {{ font-size: 11.5px; font-weight: 700; padding: 3px 10px; border-radius: 99px; border: 1px solid var(--border); background: rgba(255,255,255,.04); color: #e4e4e7; white-space: nowrap; }}
+    .risk-guclu {{ border-color: rgba(16,185,129,.35); background: rgba(16,185,129,.10); color: #6ee7b7; }}
+    .risk-bekle {{ border-color: rgba(245,158,11,.35); background: rgba(245,158,11,.10); color: #fcd34d; }}
+    .risk-zayif {{ border-color: rgba(244,63,94,.35); background: rgba(244,63,94,.10); color: #fda4af; }}
     .sr-pill {{
       background: #070709; border: 1px solid var(--border); border-radius: 9px;
       padding: 6px 10px; font-size: 11.5px; color: #fafafa;
@@ -4641,6 +4761,7 @@ def build_full_html(
         <div style="display:flex;align-items:center;flex-wrap:wrap;gap:10px;">
           <span style="font-size:17px;font-weight:800;color:#f8fafc;">🏛️ BIST 100 PİYASA REJİMİ</span>
           <span class="badge {'b-pb' if xu100_info['rejim_kod']=='GUCLU' else ('b-sqz' if xu100_info['rejim_kod']=='ZAYIF' else 'b-gold')}" style="font-size:12px;padding:4px 11px;">{xu100_info['rejim']}</span>
+          <span class="risk-pill {'risk-guclu' if xu100_info['rejim_kod']=='GUCLU' else ('risk-zayif' if xu100_info['rejim_kod']=='ZAYIF' else 'risk-bekle')}">{'🟢 Risk: Normal (%80–100)' if xu100_info['rejim_kod']=='GUCLU' else ('🔴 Risk: Düşük (%25–30 · Nakit Ağırlıklı)' if xu100_info['rejim_kod']=='ZAYIF' else '🟡 Risk: Yarım (%50 · RS+ Seçici)')}</span>
           {bist100_rozet}
         </div>
         <div class="t5-score" style="font-size:16px;padding:3px 11px;border-color:{'#34d399' if xu100_info['skor']>=70 else ('#f87171' if xu100_info['skor']<45 else '#fbbf24')};color:{'#34d399' if xu100_info['skor']>=70 else ('#f87171' if xu100_info['skor']<45 else '#fbbf24')};">

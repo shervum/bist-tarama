@@ -3128,6 +3128,7 @@ def main():
                 xt[k_cp] = xm[k_cp]
 
     ortak_list = [x for x in tum_birlesik if len(x.get("AILELER", [])) >= 2]
+    malibaba_sym_set = set(malibaba_df["SEMBOL"].astype(str).str.upper()) if not malibaba_df.empty else set()
     pro_v4_skor_map = {}
     top5_list, veto_ozet, veto_adaylar = akilli_top5_sec(
         tum_birlesik_top5,
@@ -3138,6 +3139,7 @@ def main():
         top_n=5,
         kapanis_modu=kapanis_modu,
         pro_v4_skor_out=pro_v4_skor_map,
+        malibaba_set=malibaba_sym_set,
     )
     _ortak_v4_detay_doldur(
         ortak_list=ortak_list,
@@ -3268,25 +3270,25 @@ def akilli_top5_sec(
     top_n: int = 5,
     kapanis_modu: bool = False,
     pro_v4_skor_out: dict = None,
+    malibaba_set: set = None,
 ):
     """
-    FATHERPRO PRO v4 — KURUMSAL 100 PUANLIK SENTEZ + VETO KAPILARI + SEKTÖR ÇEŞİTLENDİRMESİ:
-    1. Ana Trend (Haftalık Tillson T3 + Günlük EMA200)          : 18 Puan
-    2. Giriş, Uzaklık & Tazelik/Retest (1G & 4S EMA34/T3 + VCP) : 22 Puan
-    3. Supertrend Çifte Kalkan (4S + Günlük)                    : 12 Puan
-    4. Momentum & Uyumsuzluk (MACD + RSI + Teyitli Uyumsuzluk)  : 12 Puan
-    5. Trend Gücü & Risk (ADX Eğimi + ATR Net R:R >= 2.0)       : 12 Puan
-    6. Akıllı Hacim (RVOL + Akümülasyon) & Aile Konsensüsü      : 12 Puan
-    7. XU100 Göreceli Güç (RS Liderliği)                        : 12 Puan
+    FATHERPRO PRO v5 — 3 SÜTUNLU 100 PUANLIK SENTEZ (SIFIR BEDAVA PUAN · SEKTÖR KOTASIZ):
+    1. Trend & Yapı (Haftalık T3 + EMA200 + Supertrend Çifte Kalkan)     : 30 Puan
+    2. Giriş, Risk & Boşluk (EMA34/Tazelik/VCP + R:R + R1 + Mum/ATR)      : 35 Puan
+    3. Para Girişi & Liderlik (Dengeli RS 1A+10G + Hacim + MACD/RSI + Aile): 35 Puan
+    + Bonus: Teyitli RSI Pozitif Uyumsuzluk (+2, tavan 100)
     + Cezalar: Uzun Üst Satış Fitili (-5), Yakın EMA200 Duvarı (-4), Yorgun Trend (-4)
-    + Hard Vetolar: Likidite (<5M ₺), Gitmiş Hisse, Yakın 60G Direnç, Tavan (≥+%9),
-                    Dengeli Endeks Savunma (RS≥+3%&Skor≥70 veya RS≥+1.5%&Skor≥78), Min Skor (<65), Sektör Max 2
+    + Hard Vetolar: Likidite (<5M ₺), Gitmiş Hisse, Yakın 60G Direnç, Tavan (≥+%9), Sert Satış (≤-%5),
+                    Dengeli Endeks Savunma (RS≥+3%&Skor≥70 veya RS≥+1.5%&Skor≥78), Min Skor (<65)
     """
     puanlilar = []
     veto_adaylar = []
     veto_sayac = {"likidite": 0, "uzaklik": 0, "direnc": 0, "tavan": 0, "endeks": 0, "skor": 0}
     skor_out = pro_v4_skor_out if isinstance(pro_v4_skor_out, dict) else {}
+    mb_set = malibaba_set if isinstance(malibaba_set, set) else set()
     endeks_zayif = xu100_info.get("rejim_kod") == "ZAYIF"
+    xu100_20g_1d = float(xu100_info.get("getiri_20g_1d", 0.0))
 
     for it in tum_birlesik:
         sym = it["SEMBOL"]
@@ -3362,6 +3364,14 @@ def akilli_top5_sec(
         d_adx, d_pdi, d_mdi = hesapla_adx_wilder(d, 14)
 
         cd = float(d["Close"].iloc[-1])
+        op_d = float(d["Open"].iloc[-1])
+        rs_4s = float(rs)
+        rs_1d = rs_4s
+        if len(d) >= 21:
+            c_20_1d = float(d["Close"].iloc[-21])
+            if np.isfinite(c_20_1d) and c_20_1d > 0:
+                rs_1d = round(((cd / c_20_1d - 1.0) * 100.0) - xu100_20g_1d, 2)
+        rs = round(0.60 * rs_1d + 0.40 * rs_4s, 2)
         e34_d = float(d["EMA34"].iloc[-1])
         e55_d = float(d["EMA55"].iloc[-1])
         e34_d_eski = float(d["EMA34"].iloc[-5]) if len(d) >= 6 else e34_d
@@ -3524,25 +3534,57 @@ def akilli_top5_sec(
                     akumulasyon_ok = True
         hx_eff = max(hx, d_rvol) if kapanis_modu else max(hx, prev_hx, d_rvol)
 
-        puan = 0
+        # Destek / Direnc motoru (R1 boslugu artik dogrudan PRO v5 Giris/Risk sutununda puanlanir!)
+        sr_top5 = hesapla_destek_direnc(
+            d,
+            fiyat_canli,
+            atr_d=atr_d,
+            extra_levels=[
+                (e34_d, "EMA34", 2.4),
+                (e55_d, "EMA55", 1.8),
+                (e200_d, "EMA200", 2.8),
+                (std_val, "ST", 2.2),
+            ],
+        )
+        r1_info = sr_top5.get("r1")
+        r1_pct = float(r1_info["pct"]) if (r1_info and isinstance(r1_info.get("pct"), (int, float))) else 99.0
+
+        s_trend = 0
+        s_giris = 0
+        s_para = 0
+        ceza = 0
         artilar = []
         uyarilar = []
 
-        # 1) ANA TREND: HAFTALIK TILLSON T3 (12) + GÜNLÜK EMA200 (6) — max 18
+        if r1_info and r1_pct <= 2.0:
+            uyarilar.append(f"Yakın R1 direnci ({r1_info['fiyat']:.2f} · +{r1_pct:.1f}%)")
+
+        # === SÜTUN 1: TREND & YAPI (max 30 · sıfır bedava puan) ===
         d_e200_ok = np.isfinite(e200_d) and (cd > e200_d)
         d_e200_tag = "EMA200✓" if d_e200_ok else ("EMA200✗" if np.isfinite(e200_d) else "")
         if w_t3_yesil and w_t3_ustunde:
-            puan += 12
+            s_trend += 12
             artilar.append(f"Haftalık Tillson T3 AL'da ({w_t3_val:.2f})")
         elif w_t3_yesil or w_t3_ustunde:
-            puan += 7
-        else:
-            puan += 1
-            if w_durum == "T3 SAT ✗":
-                uyarilar.append(f"Haftalık T3 ({w_t3_val:.2f}) SAT'ta")
-        puan += (6 if d_e200_ok else 0)
+            s_trend += 6
+        elif w_durum == "T3 SAT ✗":
+            uyarilar.append(f"Haftalık T3 ({w_t3_val:.2f}) SAT'ta")
 
-        # 2) GİRİŞ, UZAKLIK, TAZELİK & VCP (1G & 4S EMA34 / T3) — max 22
+        if d_e200_ok:
+            s_trend += 8
+
+        if st4_al and std_al:
+            s_trend += 10
+            st_durum = "4S YENİ AL + 1G ✓" if st4_yeni_al else "4S+1G AL ✓"
+            artilar.append("Supertrend (10, 3) hem 4S hem Günlükte AL'da")
+        elif st4_al or std_al:
+            s_trend += 5
+            st_durum = "4S YENİ AL ✓" if st4_yeni_al else ("4S AL · 1G SAT" if st4_al else "1G AL · 4S SAT")
+        else:
+            st_durum = "4S+1G SAT ✗"
+            uyarilar.append("Supertrend hem 4S hem Günlükte SAT'ta")
+
+        # === SÜTUN 2: GİRİŞ, RİSK & BOŞLUK (max 35 · sıfır bedava puan) ===
         d_t3_ok = (cd > t3_d) and (t3_d > pt3_d)
         t3_4_yesil = t3_4 > pt3_4
         t3_4_yeni = t3_4_yesil and (pt3_4 <= p2t3_4)
@@ -3553,154 +3595,161 @@ def akilli_top5_sec(
         taze_kirilim = (1 <= bars_above_e34 <= 3) or (1 <= bars_st_al <= 3) or e34_4_cross or t3_4_yeni or st4_yeni_al
         yorgun_trend = (bars_above_e34 >= 12) and (not retest_var) and (d_e34_uzak_pct > 4.0)
 
-        # Günlük EMA34 altın bölge (max 10)
+        # 2A) Günlük EMA34 altın bölge (9)
         if fiyat_canli > e34_d and d_e34_uzak_pct <= 3.5 and d_e34_atr <= 1.5:
-            puan += (10 if (d_t3_ok and e34_d >= e34_d_eski) else 8)
+            s_giris += (9 if (d_t3_ok and e34_d >= e34_d_eski) else 7)
             d_e34_durum = f"+%{d_e34_uzak_pct:.1f} ({d_e34_atr:.1f} ATR ✓)"
             artilar.append(f"1G EMA34 altın giriş bölgesinde (+%{d_e34_uzak_pct:.1f})")
         elif fiyat_canli > e34_d:
-            puan += 6
+            s_giris += 4
             d_e34_durum = f"+%{d_e34_uzak_pct:.1f} ({d_e34_atr:.1f} ATR ⚠)"
         elif d_e34_atr >= -0.8:
-            puan += 4
+            s_giris += 3
             d_e34_durum = f"EŞİKTE ({d_e34_uzak_pct:.1f}%)"
         else:
-            puan += 1
             d_e34_durum = f"ALTI ({d_e34_uzak_pct:.1f}%) ✗"
             uyarilar.append(f"Günlük EMA34 ({e34_d:.2f}) altında")
 
-        # 4S T3 + 4S EMA34 (max 7)
-        puan += (4 if t3_4_ok else (2 if (t3_4_yesil or c4 > t3_4) else 0))
+        # 4S etiketleri (kart gosterimi)
         t3_4_durum = "YENİ AL ✓" if (t3_4_ok and t3_4_yeni) else ("AL ✓" if t3_4_ok else "SAT ✗")
         if fiyat_canli > e34_4 and e34_4_atr <= 1.8:
-            puan += 3
             e34_4_durum = "KIRILIM ✓" if e34_4_cross else f"{e34_4_atr:.1f}ATR ✓"
         elif fiyat_canli > e34_4:
-            puan += 1
             e34_4_durum = f"{e34_4_atr:.1f}ATR ⚠"
         else:
             e34_4_durum = "ALTI ✗"
 
-        # Tazelik / Retest (max 3) + VCP daralma (max 2)
+        # 2B) Tazelik / Retest (3) + VCP (2)
         if taze_kirilim:
-            puan += 3
+            s_giris += 3
             artilar.append("Taze kırılım (son 1-3 bar yeni geçiş)")
         elif retest_var:
-            puan += 3
+            s_giris += 3
             artilar.append("EMA34/T3 destek onayından (retest) tepki")
         if vcp_var:
-            puan += 2
+            s_giris += 2
             artilar.append("Volatilite sıkışmasından (VCP) çıkış")
 
-        # 3) SUPERTREND ÇİFTE KALKAN (4S + GÜNLÜK) — max 12
-        if st4_al and std_al:
-            puan += 12
-            st_durum = "4S YENİ AL + 1G ✓" if st4_yeni_al else "4S+1G AL ✓"
-            artilar.append("Supertrend (10, 3) hem 4S hem Günlükte AL'da")
-        elif st4_al or std_al:
-            puan += 7
-            st_durum = "4S YENİ AL ✓" if st4_yeni_al else ("4S AL · 1G SAT" if st4_al else "1G AL · 4S SAT")
-        else:
-            puan += 1
-            st_durum = "4S+1G SAT ✗"
-            uyarilar.append("Supertrend hem 4S hem Günlükte SAT'ta")
+        # 2C) Net R:R (max 10)
+        if rr_orani >= 2.5:
+            s_giris += 10
+        elif rr_orani >= 2.0:
+            s_giris += 8
+        elif rr_orani >= 1.7:
+            s_giris += 5
+        elif rr_orani >= 1.35:
+            s_giris += 2
+        if rr_orani < 1.7:
+            uyarilar.append(f"Risk/Ödül oranı dar ({rr_orani:.2f}R)")
 
-        # 4) MOMENTUM & UYUMSUZLUK: MACD (5) + RSI (3) + POZİTİF UYUMSUZLUK (4) — max 12
-        macd_4_ok = (macd_4 > sig_4) and (hist_4 >= phist_4)
-        macd_d_ok = (macd_d_now > sig_d_now) or (hist_d_now > hist_d_prev and cd > 0 and hist_d_now > -(cd * 0.005))
-        if macd_4_ok and (macd_d_now > sig_d_now):
-            puan += 5
-            macd_durum = "4S+1G AL ✓"
-            artilar.append("4S + Günlük MACD çifte pozitif")
-        elif macd_4_ok or macd_d_ok:
-            puan += 3
-            macd_durum = "4S AL ✓" if macd_4_ok else "1G POZİTİF"
-        else:
-            puan += 1
-            macd_durum = "ZAYIF ✗"
+        # 2D) Önündeki R1 direnç boşluğu (max 6)
+        if r1_pct > 5.0:
+            s_giris += 6
+        elif r1_pct > 3.0:
+            s_giris += 4
+        elif r1_pct > 2.0:
+            s_giris += 2
 
-        if 48.0 <= rsi_4 <= 65.0 and (not np.isfinite(rsi_ema_4) or rsi_4 >= rsi_ema_4):
-            puan += 3
-        elif (42.0 <= rsi_4 < 48.0) or (65.0 < rsi_4 <= 71.0):
-            puan += 2
-        elif rsi_4 > 71.0:
-            uyarilar.append(f"RSI ({rsi_4:.1f}) aşırı alım bölgesinde")
-        else:
-            puan += 1
+        # 2E) Tok mum kapanışı (3) + Sağlıklı ATR bandı (2)
+        atr_pct = (atr_d / cd * 100.0) if (np.isfinite(atr_d) and cd > 0) else 0.0
+        if kg_d >= 0.65 and cd >= op_d:
+            s_giris += 3
+        elif kg_d >= 0.50:
+            s_giris += 1
+        if 1.5 <= atr_pct <= 6.5:
+            s_giris += 2
 
-        div_var = div4_var or div1d_var
-        div_metin = f"4S:{div4_txt} · 1G:{div1d_txt}" if (div4_var and div1d_var) else (f"4S {div4_txt}" if div4_var else (f"1G {div1d_txt}" if div1d_var else ""))
-        if div_var:
-            puan += 4
-            artilar.append(f"🧲 RSI Pozitif Uyumsuzluk ({div_metin})")
-
-        # 5) TREND GÜCÜ & RİSK: ADX EĞİMİ (6) + NET R:R >= 2.0 & ATR (6) — max 12
+        # ADX etiketleme (kart gosterimi)
         adx_ok = np.isfinite(adx_d) and np.isfinite(pdi_d) and np.isfinite(mdi_d)
         adx_yukseliyor = np.isfinite(adx_prev3) and (adx_d > adx_prev3)
         if adx_ok and adx_d >= 20.0 and pdi_d > mdi_d and adx_yukseliyor:
-            adx_p = 6
             adx_durum = f"{adx_d:.0f} ↑ Güçlü ✓"
             artilar.append(f"ADX ({adx_d:.0f} ↑) yükselen trend gücü")
         elif adx_ok and adx_d >= 15.0 and pdi_d > mdi_d and adx_yukseliyor:
-            adx_p = 5
             adx_durum = f"{adx_d:.0f} ↑ Başlıyor"
         elif adx_ok and adx_d >= 20.0 and pdi_d > mdi_d:
-            adx_p = 3
             adx_durum = f"{adx_d:.0f} ↓ Yatay"
         else:
-            adx_p = 1
             adx_durum = f"{adx_d:.0f} Zayıf" if np.isfinite(adx_d) else "—"
 
-        atr_pct = (atr_d / cd * 100.0) if (np.isfinite(atr_d) and cd > 0) else 0.0
-        if rr_orani >= 2.0 and 1.5 <= atr_pct <= 6.5:
-            rr_p = 6
-        elif rr_orani >= 1.7:
-            rr_p = 4
+        # === SÜTUN 3: PARA GİRİŞİ & LİDERLİK (max 35 · sıfır bedava puan) ===
+        # 3A) Dengeli RS (0.60 * 1A + 0.40 * 10G) (max 14)
+        if rs >= 6.0:
+            s_para += 14
+            artilar.append(f"Endeks lideri (RS {rs:+.1f}% · 1A:{rs_1d:+.1f}% / 10G:{rs_4s:+.1f}%)")
+        elif rs >= 3.0:
+            s_para += 11
+            artilar.append(f"XU100'den pozitif ayrışıyor (RS {rs:+.1f}% · 1A:{rs_1d:+.1f}%)")
+        elif rs >= 1.0:
+            s_para += 8
+        elif rs >= 0.0:
+            s_para += 5
+        elif rs >= -2.0:
+            s_para += 2
         else:
-            rr_p = 1
-            if rr_orani < 1.7:
-                uyarilar.append(f"Risk/Ödül oranı dar ({rr_orani:.2f}R)")
-        puan += (adx_p + rr_p)
+            uyarilar.append(f"XU100'den {rs:.1f}% geride (1A:{rs_1d:+.1f}%)")
 
-        # 6) AKILLI HACİM (RVOL + AKÜMÜLASYON) & AİLE BAZLI KONSENSÜS — max 12
-        h_p = 6 if hx_eff >= 1.8 else (4 if hx_eff >= 1.25 else (2 if hx_eff >= 0.85 else 1))
+        # 3B) Akıllı Hacim (RVOL + Akümülasyon) (max 9)
+        h_p = 6 if hx_eff >= 1.8 else (4 if hx_eff >= 1.25 else (2 if hx_eff >= 0.90 else 0))
         if akumulasyon_ok:
-            h_p += 2
+            h_p = min(9, h_p + 3)
             artilar.append(f"Kurumsal akümülasyon (yeşil mum hacmi baskın · {hx_eff:.1f}x)")
         elif hx_eff >= 1.4:
             artilar.append(f"RVOL {hx_eff:.1f}x ({htl_eff:.1f}M ₺) güçlü para girişi")
-        a_n = len(it.get("AILELER", it["GRUPLAR"]))
-        c_p = 4 if a_n >= 3 else (3 if a_n == 2 else 1)
+        s_para += h_p
+
+        # 3C) MACD (4) + RSI (2) (max 6)
+        macd_4_ok = (macd_4 > sig_4) and (hist_4 >= phist_4)
+        macd_d_ok = (macd_d_now > sig_d_now) or (hist_d_now > hist_d_prev and cd > 0 and hist_d_now > -(cd * 0.005))
+        if macd_4_ok and (macd_d_now > sig_d_now):
+            s_para += 4
+            macd_durum = "4S+1G AL ✓"
+            artilar.append("4S + Günlük MACD çifte pozitif")
+        elif macd_4_ok or macd_d_ok:
+            s_para += 2
+            macd_durum = "4S AL ✓" if macd_4_ok else "1G POZİTİF"
+        else:
+            macd_durum = "ZAYIF ✗"
+
+        if 48.0 <= rsi_4 <= 65.0 and (not np.isfinite(rsi_ema_4) or rsi_4 >= rsi_ema_4):
+            s_para += 2
+        elif 45.0 <= rsi_4 <= 68.0:
+            s_para += 1
+        elif rsi_4 > 71.0:
+            uyarilar.append(f"RSI ({rsi_4:.1f}) aşırı alım bölgesinde")
+
+        # 3D) Bağımsız Aile Konsensüsü (max 6 · MALİBABA dahil)
+        a_list = list(it.get("AILELER", it["GRUPLAR"]))
+        if sym in mb_set and "MALİBABA" not in a_list:
+            a_list.append("MALİBABA")
+        a_n = len(a_list)
+        c_p = 6 if a_n >= 4 else (5 if a_n == 3 else (3 if a_n == 2 else 1))
         if a_n >= 2:
             artilar.append(f"{a_n} bağımsız strateji ailesinden ortak onay")
-        puan += (h_p + c_p)
+        s_para += c_p
 
-        # 7) XU100 GÖRECELİ GÜÇ (RS LİDERLİĞİ) — max 12
-        if rs >= 6.0:
-            puan += 12
-            artilar.append(f"Endeks lideri (XU100'den +{rs:.1f}% güçlü)")
-        elif rs >= 3.0:
-            puan += 9
-            artilar.append(f"XU100'den +{rs:.1f}% pozitif ayrışıyor")
-        elif rs >= 0.0:
-            puan += 6
-        elif rs >= -3.0:
-            puan += 3
-        else:
-            uyarilar.append(f"XU100'den {rs:.1f}% geride")
+        # Teyitli RSI Pozitif Uyumsuzluk (trend liderlerinin tavanini dusurmez; +2 bonus)
+        div_var = div4_var or div1d_var
+        div_metin = f"4S:{div4_txt} · 1G:{div1d_txt}" if (div4_var and div1d_var) else (f"4S {div4_txt}" if div4_var else (f"1G {div1d_txt}" if div1d_var else ""))
+        div_bonus = 2 if div_var else 0
+        if div_var:
+            artilar.append(f"🧲 RSI Pozitif Uyumsuzluk ({div_metin})")
 
         # --- RİSK CEZALARI (ÜST FİTİL · EMA200 DUVARI · YORGUN TREND) ---
         if kg_d < 0.40 or (c4 <= op4 and kg < 0.35):
-            puan -= 5
+            ceza -= 5
             uyarilar.append("Üst satış fitili / zayıf mum kapanışı (-5)")
         if e200_duvar_yakin:
-            puan -= 4
+            ceza -= 4
             uyarilar.append(f"Günlük EMA200 ({e200_d:.2f}) duvarına +%{e200_duvar_pct:.1f} kaldı (-4)")
         if yorgun_trend:
-            puan -= 4
+            ceza -= 4
             uyarilar.append(f"{bars_above_e34} gündür aralıksız EMA34 üstü — yorgun trend (-4)")
 
-        puan = int(max(0, min(100, puan)))
+        puan = int(max(0, min(100, s_trend + s_giris + s_para + div_bonus + ceza)))
+        ceza_str = f" · Ceza {ceza}" if ceza < 0 else ""
+        div_str = f" · Uyum +{div_bonus}" if div_bonus > 0 else ""
+        skor_kirilim = f"Trend {s_trend}/30 · Giriş/R:R {s_giris}/35 · Para/RS {s_para}/35{div_str}{ceza_str}"
 
         # --- VETO 3: DENGELİ ENDEKS SAVUNMA MODU ---
         # Zayif endekste: (RS >= +3.0% VE Skor >= 70) VEYA (RS >= +1.5% VE Skor >= 78) gecis hakki
@@ -3715,7 +3764,7 @@ def akilli_top5_sec(
             if rs < 1.5:
                 eksik.append(f"RS {rs:+.1f}%<+1.5%")
             sebep_en = f"🛡️ Endeks Savunma ({' · '.join(eksik) if eksik else f'Skor {puan} / RS {rs:+.1f}%'})"
-            skor_out[sym] = {"SKOR": int(puan), "VETO_SEBEP": sebep_en}
+            skor_out[sym] = {"SKOR": int(puan), "VETO_SEBEP": sebep_en, "KIRILIM": skor_kirilim, "RS_1G": rs_1d, "RS_4S": rs_4s}
             veto_adaylar.append({
                 "SEMBOL": sym, "SKOR": puan, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
                 "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
@@ -3727,7 +3776,7 @@ def akilli_top5_sec(
         if puan < TOP5_MIN_SKOR:
             veto_sayac["skor"] += 1
             sebep_sk = f"📉 Düşük Skor ({puan}<{TOP5_MIN_SKOR})"
-            skor_out[sym] = {"SKOR": int(puan), "VETO_SEBEP": sebep_sk}
+            skor_out[sym] = {"SKOR": int(puan), "VETO_SEBEP": sebep_sk, "KIRILIM": skor_kirilim, "RS_1G": rs_1d, "RS_4S": rs_4s}
             veto_adaylar.append({
                 "SEMBOL": sym, "SKOR": puan, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
                 "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
@@ -3767,22 +3816,6 @@ def akilli_top5_sec(
             alim_ust = round(max(alim_alt, fiyat_canli), 2)
         giris_durum = "🟢 İdeal" if (d_e34_uzak_pct <= 3.5 and d_t3_uzak_pct <= 3.0) else "🟡 Kademeli"
 
-        sr_top5 = hesapla_destek_direnc(
-            d,
-            fiyat_canli,
-            atr_d=atr_d,
-            extra_levels=[
-                (e34_d, "EMA34", 2.4),
-                (e55_d, "EMA55", 1.8),
-                (e200_d, "EMA200", 2.8),
-                (std_val, "ST", 2.2),
-            ],
-        )
-        # Yakin R1 yatay direnci varsa yatirimciyi uyar (guclu swing hedeflerini haksiz yere kesmez)
-        if sr_top5.get("r1") and sr_top5["r1"]["pct"] <= 2.0:
-            r1_info = sr_top5["r1"]
-            uyarilar.insert(0, f"Yakın R1 direnci ({r1_info['fiyat']:.2f} · +{r1_info['pct']:.1f}%)")
-
         puanlilar.append({
             **it,
             "RSI": round(float(rsi_4), 1),
@@ -3791,6 +3824,7 @@ def akilli_top5_sec(
             "SAAT_15M": saat_15m,
             "GUNLUK_PCT": gunluk_pct,
             "SKOR": puan,
+            "SKOR_KIRILIM": skor_kirilim,
             "DERECE": derece,
             "SETUP_TIP": setup_tip,
             "ALIM_ALT": alim_alt,
@@ -3815,6 +3849,8 @@ def akilli_top5_sec(
             "HACIM_X": hx_eff,
             "HACIM_M": htl_eff,
             "RS_FARK": rs,
+            "RS_1G": rs_1d,
+            "RS_4S": rs_4s,
             "STOP_FIYAT": round(stop_fiyat, 2),
             "STOP_YUZDE": round(stop_yuzde, 2),
             "HEDEF_FIYAT": round(hedef_fiyat, 2),
@@ -3825,34 +3861,16 @@ def akilli_top5_sec(
             "UYARILAR": uyarilar[:2],
         })
 
-    puanlilar.sort(key=lambda x: (-x["SKOR"], -len(x.get("AILELER", x["GRUPLAR"])), -x["RS_FARK"], -x["HACIM_X"], x["SEMBOL"]))
-    # Portfoy cesitlendirmesi: Top 5 icinde ayni sektorden max TOP5_SEKTOR_MAX (2) hisse
-    # (ancak alternatif baska sektor hissesi >5 puan dusukse guclu adayi haksiz yere eleme)
-    secilen_top5 = []
-    sektor_kota = Counter()
-    secilen_sym_set = set()
-    for i_ad, aday in enumerate(puanlilar):
-        sk_ad = (aday.get("SEKTOR") or "").strip()
-        if sk_ad and sektor_kota[sk_ad] >= TOP5_SEKTOR_MAX:
-            alt_skorlar = [
-                x["SKOR"]
-                for x in puanlilar[i_ad + 1 :]
-                if x["SEMBOL"] not in secilen_sym_set and (not (x.get("SEKTOR") or "").strip() or sektor_kota[(x.get("SEKTOR") or "").strip()] < TOP5_SEKTOR_MAX)
-            ]
-            if alt_skorlar and (aday["SKOR"] - max(alt_skorlar)) <= 5:
-                continue
-        secilen_top5.append(aday)
-        secilen_sym_set.add(aday["SEMBOL"])
-        if sk_ad:
-            sektor_kota[sk_ad] += 1
-        if len(secilen_top5) >= top_n:
-            break
+    puanlilar.sort(key=lambda x: (-x["SKOR"], -x["RR"], -x["RS_FARK"], -x["HACIM_X"], x["SEMBOL"]))
+    # Sektor kotasi kaldirildi — en yuksek PRO v5 puanli ilk 5 hisse dogrudan secilir
+    secilen_top5 = puanlilar[:top_n]
+    secilen_sym_set = {x["SEMBOL"] for x in secilen_top5}
 
     for p_ad in puanlilar:
         if p_ad["SEMBOL"] not in secilen_sym_set:
-            skor_out[p_ad["SEMBOL"]] = {"SKOR": int(p_ad["SKOR"]), "VETO_SEBEP": "📊 Top 5 Kotası / Sektör Limiti"}
+            skor_out[p_ad["SEMBOL"]] = {"SKOR": int(p_ad["SKOR"]), "VETO_SEBEP": "📊 Top 5 Kotası (İlk 5 dışı)", "KIRILIM": p_ad.get("SKOR_KIRILIM", ""), "RS_1G": p_ad.get("RS_1G", 0.0), "RS_4S": p_ad.get("RS_4S", 0.0)}
         else:
-            skor_out[p_ad["SEMBOL"]] = {"SKOR": int(p_ad["SKOR"]), "VETO_SEBEP": ""}
+            skor_out[p_ad["SEMBOL"]] = {"SKOR": int(p_ad["SKOR"]), "VETO_SEBEP": "", "KIRILIM": p_ad.get("SKOR_KIRILIM", ""), "RS_1G": p_ad.get("RS_1G", 0.0), "RS_4S": p_ad.get("RS_4S", 0.0)}
 
     ozel_veto = sorted([v for v in veto_adaylar if not v["SEBEP"].startswith("🛡️")], key=lambda x: (-x["RS_FARK"], x["SEMBOL"]))
     endeks_veto = sorted([v for v in veto_adaylar if v["SEBEP"].startswith("🛡️")], key=lambda x: (-x["SKOR"], -x["RS_FARK"], x["SEMBOL"]))
@@ -3914,9 +3932,10 @@ def _ortak_v4_detay_doldur(
         it["IN_TOP5"] = False
         it["SKOR"] = int(ps["SKOR"]) if ps else 0
         it["VETO_SEBEP"] = str(ps["VETO_SEBEP"]) if ps else "4S/1G veri eksik"
+        it["SKOR_KIRILIM"] = str(ps.get("KIRILIM", "")) if ps else ""
         it["DERECE"] = "A+" if it["SKOR"] >= 80 else ("A" if it["SKOR"] >= 70 else ("B" if it["SKOR"] > 0 else "—"))
         it["SKOR_DETAY"] = (
-            f"PRO v4 skoru ({it['SKOR']}/100) · {it['VETO_SEBEP']}"
+            f"PRO v5 ({it['SKOR']}/100) · {it['SKOR_KIRILIM']} · {it['VETO_SEBEP']}"
             if it["SKOR"] > 0
             else f"Skorlama öncesi veto: {it['VETO_SEBEP']}"
         )
@@ -4347,6 +4366,8 @@ def build_full_html(
             if o_v4:
                 o_rsi_txt = f"{o_v4['RSI']:.1f}" if isinstance(o_v4.get("RSI"), (int, float)) else rsi_txt
                 o_akum = " · Aküm✓" if o_v4.get("AKUM_OK") else ""
+                o_kir_txt = str(it.get("SKOR_KIRILIM", "")).strip()
+                o_kir_html = f'<div style="margin-top:4px;font-size:11px;color:#94a3b8;">📊 {html.escape(o_kir_txt, quote=True)}</div>' if o_kir_txt else ""
                 o_detail_inner += f"""
                 <div class="t5-metrics" style="white-space:normal;">
                   <div><span>🗓️ Haftalık:</span> <b>{o_v4['W_DURUM']}</b></div>
@@ -4358,7 +4379,7 @@ def build_full_html(
                   <div><span>🎯 İdeal Alım Bölgesi:</span> <b>{o_v4['ALIM_ALT']:.2f} – {o_v4['ALIM_UST']:.2f} ₺</b> ({o_v4['GIRIS_DURUM']})</div>
                   <div><span>🛡️ Stop / Hedef:</span> <b>{o_v4['STOP_FIYAT']:.2f}</b> ({o_v4['STOP_YUZDE']:.1f}%) → <b>{o_v4['HEDEF_FIYAT']:.2f}</b> (+{o_v4['HEDEF_YUZDE']:.1f}% · {o_v4['RR']}R)</div>
                   <div><span>📊 RSI / Hacim / RS:</span> <b>{o_rsi_txt}</b> · {o_v4['HACIM_X']:.1f}x ({o_v4['HACIM_M']:.1f}M ₺{o_akum}) · RS {o_v4['RS_FARK']:+.1f}%</div>
-                </div>"""
+                </div>{o_kir_html}"""
             if o_sr.get("d1") and o_sr.get("r1"):
                 o_detail_inner += f"""
                 <div class="sr-strip t5-sr" style="margin-bottom:0;">
@@ -4402,11 +4423,11 @@ def build_full_html(
         <div class="radar-box" id="ortak" style="border-color:rgba(245,158,11,.28);margin-top:16px;">
           <div class="radar-hdr" style="color:#fbbf24;">
             <span>⭐ DİĞER ORTAK ÇIKANLAR (2+ AİLE · {ortak_diger_n} Hisse — Top 5'tekiler Hariç)</span>
-            <span class="sub">Tek PRO v4 Puanı · 3+ Aile: <b style="color:#fcd34d;">{ortak_3plus}</b> · Toplam Ortak: <b>{ortak_n}</b></span>
+            <span class="sub">Tek PRO v5 Puanı · 3+ Aile: <b style="color:#fcd34d;">{ortak_3plus}</b> · Toplam Ortak: <b>{ortak_n}</b></span>
           </div>
           <div class="twrap"><table class="tbl">
             <thead><tr>
-              <th>#</th><th>SEMBOL</th><th class="num" style="text-align:center !important;">PRO v4</th><th>STRATEJİ AİLELERİ</th>
+              <th>#</th><th>SEMBOL</th><th class="num" style="text-align:center !important;">PRO v5</th><th>STRATEJİ AİLELERİ</th>
               <th class="num">TARAMA / GÜNCEL</th><th class="num">RSI 14</th><th>STRATEJİLER / VETO</th>
             </tr></thead><tbody>{ortak_rows}</tbody></table></div>
         </div>"""
@@ -4790,6 +4811,7 @@ def build_full_html(
               {t5_sr_html}
               {_rr_bar_html(it['STOP_FIYAT'], it['FIYAT'], it['HEDEF_FIYAT'], compact=False)}
               <div class="t5-groups">{g_pills} <span class="sub" style="margin-left:6px;">{" · ".join(it['STRATEJILER'])}</span></div>
+              <div class="sub" style="margin-top:5px;color:#94a3b8;">📊 {html.escape(str(it.get('SKOR_KIRILIM', '')), quote=True)} · <span style="color:#71717a;">RS 1A:{it.get('RS_1G', 0):+.1f}% / 10G:{it.get('RS_4S', 0):+.1f}%</span></div>
               <div class="t5-comment">💡 <b>Özet:</b> {arti_str}</div>
               {uyari_html}
             </div>"""
@@ -5292,8 +5314,8 @@ def build_full_html(
     <div class="sec-div" style="color:#22d3ee;"><span>01 · FATHERPRO TOP 5 &amp; ORTAK</span></div>
     <section class="panel panel-ai" id="top5">
       <div class="phdr">
-        <div class="ptitle">🧠 FATHERPRO TOP 5 &amp; ORTAK ÇIKANLAR · TEK PRO v4 SENTEZ (SKOR ≥ {TOP5_MIN_SKOR} · SEKTÖR MAX {TOP5_SEKTOR_MAX})</div>
-        <div class="pmeta">Trend (18) · Giriş/Tazelik/VCP (22) · Supertrend (12) · Momentum (12) · ADX/R:R (12) · Hacim/Aile (12) · RS (12) · Veto: <b>Likidite {veto_ozet['likidite']} · Gitmiş {veto_ozet['uzaklik']} · Direnç {veto_ozet['direnc']} · Tavan/Taban {veto_ozet['tavan']} · Endeks {veto_ozet['endeks']} · Skor&lt;{TOP5_MIN_SKOR} {veto_ozet.get('skor', 0)}</b></div>
+        <div class="ptitle">🧠 FATHERPRO TOP 5 &amp; ORTAK ÇIKANLAR · PRO v5 (SKOR ≥ {TOP5_MIN_SKOR} · SEKTÖR KOTASIZ)</div>
+        <div class="pmeta">Trend/Yapı (30) · Giriş/R:R/R1 (35) · Para/RS 1A+10G (35) · Veto: <b>Likidite {veto_ozet['likidite']} · Gitmiş {veto_ozet['uzaklik']} · Direnç {veto_ozet['direnc']} · Tavan/Taban {veto_ozet['tavan']} · Endeks {veto_ozet['endeks']} · Skor&lt;{TOP5_MIN_SKOR} {veto_ozet.get('skor', 0)}</b></div>
       </div>
       <div class="t5-grid">{top5_cards_html}</div>
       {takip_html}

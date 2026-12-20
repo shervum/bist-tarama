@@ -3284,7 +3284,7 @@ def akilli_top5_sec(
     """
     puanlilar = []
     veto_adaylar = []
-    veto_sayac = {"likidite": 0, "uzaklik": 0, "direnc": 0, "tavan": 0, "endeks": 0, "skor": 0}
+    veto_sayac = {"likidite": 0, "uzaklik": 0, "direnc": 0, "tavan": 0, "trend": 0, "endeks": 0, "skor": 0}
     skor_out = pro_v4_skor_out if isinstance(pro_v4_skor_out, dict) else {}
     mb_set = malibaba_set if isinstance(malibaba_set, set) else set()
     endeks_zayif = xu100_info.get("rejim_kod") == "ZAYIF"
@@ -3315,7 +3315,8 @@ def akilli_top5_sec(
             continue
 
         # --- VETO 1: LİKİDİTE (SIĞ TAHTA KİLİDİ) ---
-        # Kapanista tek 4S barin yarisindan ziyade gunluk ciro (>=10M) veya son 4S bar (>=5M) kabul edilir
+        # Erken veto edilse bile asagida tam 3 sutunlu PRO v5 skoru + kirilimi hesaplanip gosterilir
+        erken_veto = None  # (veto_sayac_anahtari, sebep)
         d_ciro_m = 0.0
         if "Volume" in df_d.columns and not df_d.empty:
             v_d_son = float(df_d["Volume"].iloc[-1])
@@ -3324,9 +3325,7 @@ def akilli_top5_sec(
                 d_ciro_m = (c_d_son * v_d_son) / 1_000_000.0
         likidite_ref_m = max(htl_eff, d_ciro_m / 2.0) if kapanis_modu else htl_eff
         if likidite_ref_m < 5.0:
-            veto_sayac["likidite"] += 1
-            skor_out[sym] = {"SKOR": 0, "VETO_SEBEP": f"💧 Likidite ({likidite_ref_m:.1f}M ₺ < 5M)"}
-            continue
+            erken_veto = ("likidite", f"💧 Likidite ({likidite_ref_m:.1f}M ₺ < 5M)")
 
         tarama_fiyati = round(float(it["FIYAT"]), 2)
         f15 = fiyat_15m_map.get(sym)
@@ -3335,21 +3334,11 @@ def akilli_top5_sec(
         gunluk_pct = f15["gunluk_pct"] if f15 else None
 
         # --- VETO 2B: TAVAN KİLİDİ KORUMASI (≥ +%9.0) & SERT SATIŞ / TABAN KORUMASI (≤ -%5.0) ---
-        if isinstance(gunluk_pct, (int, float)) and np.isfinite(gunluk_pct):
+        if erken_veto is None and isinstance(gunluk_pct, (int, float)) and np.isfinite(gunluk_pct):
             if gunluk_pct >= 9.0:
-                veto_sayac["tavan"] += 1
-                sebep_tv = f"🔒 Tavan Kilidi (+%{gunluk_pct:.1f})"
-                skor_out[sym] = {"SKOR": 0, "VETO_SEBEP": sebep_tv}
-                veto_adaylar.append({
-                    "SEMBOL": sym, "SKOR": 0, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
-                    "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
-                    "SEBEP": sebep_tv,
-                })
-                continue
-            if gunluk_pct <= -5.0:
-                veto_sayac["tavan"] += 1
-                skor_out[sym] = {"SKOR": 0, "VETO_SEBEP": f"🔻 Sert Satış ({gunluk_pct:+.1f}%)"}
-                continue
+                erken_veto = ("tavan", f"🔒 Tavan Kilidi (+%{gunluk_pct:.1f})")
+            elif gunluk_pct <= -5.0:
+                erken_veto = ("tavan", f"🔻 Sert Satış ({gunluk_pct:+.1f}%)")
 
         # --- GÜNLÜK (1G) ANALİZ ---
         d = df_d.copy()
@@ -3407,16 +3396,8 @@ def akilli_top5_sec(
         if getiri_5g > 14.0:
             uzak_nedenler.append(f"5G +%{getiri_5g:.1f}")
 
-        if uzak_nedenler:
-            veto_sayac["uzaklik"] += 1
-            sebep_uz = f"⏳ Gitmiş / Pullback Bekle ({' · '.join(uzak_nedenler[:2])})"
-            skor_out[sym] = {"SKOR": 0, "VETO_SEBEP": sebep_uz}
-            veto_adaylar.append({
-                "SEMBOL": sym, "SKOR": 0, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
-                "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
-                "SEBEP": sebep_uz,
-            })
-            continue
+        if erken_veto is None and uzak_nedenler:
+            erken_veto = ("uzaklik", f"⏳ Gitmiş / Pullback Bekle ({' · '.join(uzak_nedenler[:2])})")
 
         # 60 Günlük Ana Direnç, EMA200 Duvarı & ATR Bazlı Stop / Hedef / R:R
         st4_al = st4_dir == 1
@@ -3453,23 +3434,17 @@ def akilli_top5_sec(
         stop_yuzde = (stop_fiyat - fiyat_canli) / fiyat_canli * 100.0 if fiyat_canli > 0 else 0.0
         hedef_yuzde = (hedef_fiyat - fiyat_canli) / fiyat_canli * 100.0 if fiyat_canli > 0 else 0.0
         risk_tl = max(fiyat_canli - stop_fiyat, 0.01)
+        risk_atr = (risk_tl / atr_d) if (np.isfinite(atr_d) and atr_d > 0) else 0.0
         rr_orani = round((hedef_fiyat - fiyat_canli) / risk_tl, 2)
 
         # --- VETO 2: YAKIN 60G DUVAR DİRENCİ VEYA GENEL MİNİMUM R:R (< 1.35R) ---
-        if (direnc_mesafe_pct < 2.0 and rr_orani < 1.5) or (rr_orani < 1.35):
-            veto_sayac["direnc"] += 1
+        if erken_veto is None and ((direnc_mesafe_pct < 2.0 and rr_orani < 1.5) or (rr_orani < 1.35)):
             v2_sebep = (
                 f"🧱 60G Direnç (+%{direnc_mesafe_pct:.1f} · {rr_orani:.1f}R)"
                 if (direnc_mesafe_pct < 2.0 and rr_orani < 1.5)
                 else f"⚖️ Düşük R:R ({rr_orani:.1f}R<1.35R)"
             )
-            skor_out[sym] = {"SKOR": 0, "VETO_SEBEP": v2_sebep}
-            veto_adaylar.append({
-                "SEMBOL": sym, "SKOR": 0, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
-                "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
-                "SEBEP": v2_sebep,
-            })
-            continue
+            erken_veto = ("direnc", v2_sebep)
 
         # --- HAFTALIK (1H) ANALİZ ---
         df_w = d[["Open", "High", "Low", "Close"]].resample("W-FRI").agg({
@@ -3642,19 +3617,30 @@ def akilli_top5_sec(
         if rr_orani < 1.7:
             uyarilar.append(f"Risk/Ödül oranı dar ({rr_orani:.2f}R)")
 
-        # 2D) Önündeki R1 direnç boşluğu (max 6)
-        if r1_pct > 5.0:
+        # 2D) Önündeki yatay R1/R2 direnç boşluğu (ATR cinsinden, max 6)
+        r1_yatay = None
+        for sr_anahtar in ("r1", "r2"):
+            sr_lv = sr_top5.get(sr_anahtar)
+            if isinstance(sr_lv, dict) and sr_lv.get("kaynak") == "Yatay":
+                r1_yatay = sr_lv
+                break
+        if r1_yatay is None or not (np.isfinite(atr_d) and atr_d > 0):
             s_giris += 6
-        elif r1_pct > 3.0:
-            s_giris += 4
-        elif r1_pct > 2.0:
-            s_giris += 2
+        else:
+            r1_gap_atr = max(0.0, (float(r1_yatay["fiyat"]) - fiyat_canli) / atr_d)
+            if r1_gap_atr >= 2.0:
+                s_giris += 6
+            elif r1_gap_atr >= 1.0:
+                s_giris += 4
+            elif r1_gap_atr >= 0.5:
+                s_giris += 2
 
-        # 2E) Tok mum kapanışı (3) + Sağlıklı ATR bandı (2)
+        # 2E) Tok yeşil mum + stop disiplini (0.85–1.75 ATR, max 3) + sağlıklı ATR bandı (max 2)
         atr_pct = (atr_d / cd * 100.0) if (np.isfinite(atr_d) and cd > 0) else 0.0
-        if kg_d >= 0.65 and cd >= op_d:
+        stop_disiplin = np.isfinite(atr_d) and atr_d > 0 and (0.85 <= risk_atr <= 1.75)
+        if cd > op_d and kg_d >= 0.55 and stop_disiplin:
             s_giris += 3
-        elif kg_d >= 0.50:
+        elif cd >= op_d and kg_d >= 0.45:
             s_giris += 1
         if 1.5 <= atr_pct <= 6.5:
             s_giris += 2
@@ -3751,7 +3737,32 @@ def akilli_top5_sec(
         div_str = f" · Uyum +{div_bonus}" if div_bonus > 0 else ""
         skor_kirilim = f"Trend {s_trend}/30 · Giriş/R:R {s_giris}/35 · Para/RS {s_para}/35{div_str}{ceza_str}"
 
-        # --- VETO 3: DENGELİ ENDEKS SAVUNMA MODU ---
+        # --- ERKEN VETO CIKISI (Tam 3 sutunlu PRO v5 skoru + kirilimi saklanir) ---
+        if erken_veto is not None:
+            vk_anahtar, vk_sebep = erken_veto
+            veto_sayac[vk_anahtar] += 1
+            skor_out[sym] = {"SKOR": int(puan), "VETO_SEBEP": vk_sebep, "KIRILIM": skor_kirilim, "RS_1G": rs_1d, "RS_4S": rs_4s}
+            if not vk_sebep.startswith("🔻"):
+                veto_adaylar.append({
+                    "SEMBOL": sym, "SKOR": puan, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
+                    "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
+                    "SEBEP": vk_sebep,
+                })
+            continue
+
+        # --- VETO 3A: TREND & YAPI ÖN KOŞULU (Trend >= 12/30) ---
+        if s_trend < 12:
+            veto_sayac["trend"] += 1
+            sebep_tr = f"📉 Trend Ön Koşulu (Trend {s_trend}/30 < 12)"
+            skor_out[sym] = {"SKOR": int(puan), "VETO_SEBEP": sebep_tr, "KIRILIM": skor_kirilim, "RS_1G": rs_1d, "RS_4S": rs_4s}
+            veto_adaylar.append({
+                "SEMBOL": sym, "SKOR": puan, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
+                "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
+                "SEBEP": sebep_tr,
+            })
+            continue
+
+        # --- VETO 3B: DENGELİ ENDEKS SAVUNMA MODU ---
         # Zayif endekste: (RS >= +3.0% VE Skor >= 70) VEYA (RS >= +1.5% VE Skor >= 78) gecis hakki
         savunma_gecti = (rs >= 3.0 and puan >= 70) or (rs >= 1.5 and puan >= 78)
         if endeks_zayif and not savunma_gecti:
@@ -5315,7 +5326,7 @@ def build_full_html(
     <section class="panel panel-ai" id="top5">
       <div class="phdr">
         <div class="ptitle">🧠 FATHERPRO TOP 5 &amp; ORTAK ÇIKANLAR · PRO v5 (SKOR ≥ {TOP5_MIN_SKOR} · SEKTÖR KOTASIZ)</div>
-        <div class="pmeta">Trend/Yapı (30) · Giriş/R:R/R1 (35) · Para/RS 1A+10G (35) · Veto: <b>Likidite {veto_ozet['likidite']} · Gitmiş {veto_ozet['uzaklik']} · Direnç {veto_ozet['direnc']} · Tavan/Taban {veto_ozet['tavan']} · Endeks {veto_ozet['endeks']} · Skor&lt;{TOP5_MIN_SKOR} {veto_ozet.get('skor', 0)}</b></div>
+        <div class="pmeta">Trend/Yapı (30) · Giriş/R:R/ATR (35) · Para/RS 1A+10G (35) · Veto: <b>Likidite {veto_ozet['likidite']} · Gitmiş {veto_ozet['uzaklik']} · Direnç {veto_ozet['direnc']} · Tavan/Taban {veto_ozet['tavan']} · Trend {veto_ozet.get('trend', 0)} · Endeks {veto_ozet['endeks']} · Skor&lt;{TOP5_MIN_SKOR} {veto_ozet.get('skor', 0)}</b></div>
       </div>
       <div class="t5-grid">{top5_cards_html}</div>
       {takip_html}

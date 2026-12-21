@@ -3130,6 +3130,7 @@ def main():
     ortak_list = [x for x in tum_birlesik if len(x.get("AILELER", [])) >= 2]
     malibaba_sym_set = set(malibaba_df["SEMBOL"].astype(str).str.upper()) if not malibaba_df.empty else set()
     pro_v4_skor_map = {}
+    ilk10_list = []
     top5_list, veto_ozet, veto_adaylar = akilli_top5_sec(
         tum_birlesik_top5,
         skor_verisi_haritasi,
@@ -3140,6 +3141,7 @@ def main():
         kapanis_modu=kapanis_modu,
         pro_v4_skor_out=pro_v4_skor_map,
         malibaba_set=malibaba_sym_set,
+        ilk10_out=ilk10_list,
     )
     _ortak_v4_detay_doldur(
         ortak_list=ortak_list,
@@ -3209,6 +3211,7 @@ def main():
         dusen_panel_harita=dusen_panel_harita,
         radar_history=new_radar_history,
         malibaba_df=malibaba_df,
+        ilk10_list=ilk10_list,
     )
 
     # Once canli web panelini yaz; Telegram hatasi olursa site yayini ve state kaydi etkilenmez
@@ -3271,6 +3274,7 @@ def akilli_top5_sec(
     kapanis_modu: bool = False,
     pro_v4_skor_out: dict = None,
     malibaba_set: set = None,
+    ilk10_out: list = None,
 ):
     """
     FATHERPRO PRO v5 — 3 SÜTUNLU 100 PUANLIK SENTEZ (SIFIR BEDAVA PUAN · SEKTÖR KOTASIZ):
@@ -3278,15 +3282,15 @@ def akilli_top5_sec(
     2. Giriş, Risk & Boşluk (EMA34/Tazelik/VCP + R:R + R1 + Mum/ATR)      : 35 Puan
     3. Para Girişi & Liderlik (Dengeli RS 1A+10G + Hacim + MACD/RSI + Aile): 35 Puan
     + Bonus: Teyitli RSI Pozitif Uyumsuzluk (+2, tavan 100)
-    + Cezalar: Uzun Üst Satış Fitili (-5), Yakın EMA200 Duvarı (-4), Yorgun Trend (-4)
-    + Hard Vetolar: Likidite (<5M ₺), Gitmiş Hisse, Yakın 60G Direnç, Tavan (≥+%9), Sert Satış (≤-%5),
-                    Dengeli Endeks Savunma (RS≥+3%&Skor≥70 veya RS≥+1.5%&Skor≥78), Min Skor (<65)
+    + Cezalar: Üst Satış Fitili (-5), Yakın EMA200 Duvarı (-4), Yorgun Trend (-4), EMA34'ten Açılma (-3)
+    + Kalibrasyon: 10G RS ±10% tavan, >=50M ₺ ciroya en az 2 hacim puanı, Aile>=2 için dengeli savunma
     """
     puanlilar = []
     veto_adaylar = []
     veto_sayac = {"likidite": 0, "uzaklik": 0, "direnc": 0, "tavan": 0, "trend": 0, "endeks": 0, "skor": 0}
     skor_out = pro_v4_skor_out if isinstance(pro_v4_skor_out, dict) else {}
     mb_set = malibaba_set if isinstance(malibaba_set, set) else set()
+    i10_list = ilk10_out if isinstance(ilk10_out, list) else []
     endeks_zayif = xu100_info.get("rejim_kod") == "ZAYIF"
     xu100_20g_1d = float(xu100_info.get("getiri_20g_1d", 0.0))
 
@@ -3355,12 +3359,13 @@ def akilli_top5_sec(
         cd = float(d["Close"].iloc[-1])
         op_d = float(d["Open"].iloc[-1])
         rs_4s = float(rs)
-        rs_1d = rs_4s
+        rs_4s_cap = max(-10.0, min(10.0, rs_4s))
+        rs_1d = rs_4s_cap
         if len(d) >= 21:
             c_20_1d = float(d["Close"].iloc[-21])
             if np.isfinite(c_20_1d) and c_20_1d > 0:
                 rs_1d = round(((cd / c_20_1d - 1.0) * 100.0) - xu100_20g_1d, 2)
-        rs = round(0.60 * rs_1d + 0.40 * rs_4s, 2)
+        rs = round(0.60 * rs_1d + 0.40 * rs_4s_cap, 2)
         e34_d = float(d["EMA34"].iloc[-1])
         e55_d = float(d["EMA55"].iloc[-1])
         e34_d_eski = float(d["EMA34"].iloc[-5]) if len(d) >= 6 else e34_d
@@ -3570,16 +3575,22 @@ def akilli_top5_sec(
         taze_kirilim = (1 <= bars_above_e34 <= 3) or (1 <= bars_st_al <= 3) or e34_4_cross or t3_4_yeni or st4_yeni_al
         yorgun_trend = (bars_above_e34 >= 12) and (not retest_var) and (d_e34_uzak_pct > 4.0)
 
-        # 2A) Günlük EMA34 altın bölge (9)
-        if fiyat_canli > e34_d and d_e34_uzak_pct <= 3.5 and d_e34_atr <= 1.5:
+        # 2A) Günlük EMA34 şişmemiş altın bölge kalibrasyonu (max 9)
+        ema34_acik_ceza = False
+        if fiyat_canli > e34_d and d_e34_uzak_pct <= 2.5 and d_e34_atr <= 1.5:
             s_giris += (9 if (d_t3_ok and e34_d >= e34_d_eski) else 7)
             d_e34_durum = f"+%{d_e34_uzak_pct:.1f} ({d_e34_atr:.1f} ATR ✓)"
-            artilar.append(f"1G EMA34 altın giriş bölgesinde (+%{d_e34_uzak_pct:.1f})")
+            artilar.append(f"1G EMA34 şişmemiş altın bölgede (+%{d_e34_uzak_pct:.1f})")
+        elif fiyat_canli > e34_d and d_e34_uzak_pct <= 4.0 and d_e34_atr <= 1.8:
+            s_giris += 6
+            d_e34_durum = f"+%{d_e34_uzak_pct:.1f} ({d_e34_atr:.1f} ATR ✓)"
+            artilar.append(f"1G EMA34 uygun giriş bandında (+%{d_e34_uzak_pct:.1f})")
         elif fiyat_canli > e34_d:
-            s_giris += 4
+            s_giris += 2
+            ema34_acik_ceza = True
             d_e34_durum = f"+%{d_e34_uzak_pct:.1f} ({d_e34_atr:.1f} ATR ⚠)"
         elif d_e34_atr >= -0.8:
-            s_giris += 3
+            s_giris += 4
             d_e34_durum = f"EŞİKTE ({d_e34_uzak_pct:.1f}%)"
         else:
             d_e34_durum = f"ALTI ({d_e34_uzak_pct:.1f}%) ✗"
@@ -3675,8 +3686,10 @@ def akilli_top5_sec(
         else:
             uyarilar.append(f"XU100'den {rs:.1f}% geride (1A:{rs_1d:+.1f}%)")
 
-        # 3B) Akıllı Hacim (RVOL + Akümülasyon) (max 9)
+        # 3B) Akıllı Hacim (RVOL + Akümülasyon + >=50M ₺ likidite tabanı) (max 9)
         h_p = 6 if hx_eff >= 1.8 else (4 if hx_eff >= 1.25 else (2 if hx_eff >= 0.90 else 0))
+        if h_p < 2 and (htl_eff >= 50.0 or d_ciro_m >= 50.0):
+            h_p = 2
         if akumulasyon_ok:
             h_p = min(9, h_p + 3)
             artilar.append(f"Kurumsal akümülasyon (yeşil mum hacmi baskın · {hx_eff:.1f}x)")
@@ -3721,7 +3734,7 @@ def akilli_top5_sec(
         if div_var:
             artilar.append(f"🧲 RSI Pozitif Uyumsuzluk ({div_metin})")
 
-        # --- RİSK CEZALARI (ÜST FİTİL · EMA200 DUVARI · YORGUN TREND) ---
+        # --- RİSK CEZALARI (ÜST FİTİL · EMA200 DUVARI · YORGUN TREND · EMA34 AÇILMA) ---
         if kg_d < 0.40 or (c4 <= op4 and kg < 0.35):
             ceza -= 5
             uyarilar.append("Üst satış fitili / zayıf mum kapanışı (-5)")
@@ -3731,6 +3744,9 @@ def akilli_top5_sec(
         if yorgun_trend:
             ceza -= 4
             uyarilar.append(f"{bars_above_e34} gündür aralıksız EMA34 üstü — yorgun trend (-4)")
+        if ema34_acik_ceza:
+            ceza -= 3
+            uyarilar.append(f"EMA34'ten biraz açılmış (+%{d_e34_uzak_pct:.1f}) (-3)")
 
         puan = int(max(0, min(100, s_trend + s_giris + s_para + div_bonus + ceza)))
         ceza_str = f" · Ceza {ceza}" if ceza < 0 else ""
@@ -3762,10 +3778,16 @@ def akilli_top5_sec(
             })
             continue
 
-        # --- VETO 3B: DENGELİ ENDEKS SAVUNMA MODU ---
-        # Zayif endekste: (RS >= +3.0% VE Skor >= 70) VEYA (RS >= +1.5% VE Skor >= 78) gecis hakki
-        savunma_gecti = (rs >= 3.0 and puan >= 70) or (rs >= 1.5 and puan >= 78)
-        if endeks_zayif and not savunma_gecti:
+        # --- VETO 3B: DENGELİ ENDEKS SAVUNMA MODU (A+C) ---
+        # Zayif endekste: (RS>=+3 & Skor>=70) VEYA (RS>=+1.5 & Skor>=78) VEYA (RS>=+1.8 & Skor>=72 & 2+ Aile)
+        savunma_gecti = (
+            (rs >= 3.0 and puan >= 70)
+            or (rs >= 1.5 and puan >= 78)
+            or (rs >= 1.8 and puan >= 72 and a_n >= 2)
+        )
+        endeks_takildi = bool(endeks_zayif and not savunma_gecti)
+        skor_takildi = bool(puan < TOP5_MIN_SKOR)
+        if endeks_takildi:
             veto_sayac["endeks"] += 1
             eksik = []
             if puan < 70:
@@ -3774,26 +3796,15 @@ def akilli_top5_sec(
                 eksik.append(f"Skor {puan} · RS {rs:+.1f}%<+3%")
             if rs < 1.5:
                 eksik.append(f"RS {rs:+.1f}%<+1.5%")
-            sebep_en = f"🛡️ Endeks Savunma ({' · '.join(eksik) if eksik else f'Skor {puan} / RS {rs:+.1f}%'})"
-            skor_out[sym] = {"SKOR": int(puan), "VETO_SEBEP": sebep_en, "KIRILIM": skor_kirilim, "RS_1G": rs_1d, "RS_4S": rs_4s}
-            veto_adaylar.append({
-                "SEMBOL": sym, "SKOR": puan, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
-                "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
-                "SEBEP": sebep_en,
-            })
-            continue
-
-        # --- VETO 4: MİNİMUM KALİTE BARAJI (SKOR >= 65) ---
-        if puan < TOP5_MIN_SKOR:
+            veto_not_i10 = f"🛡️ Endeks Savunma ({' · '.join(eksik) if eksik else f'Skor {puan} / RS {rs:+.1f}%'})"
+            durum_kod_i10 = "IZLEME"
+        elif skor_takildi:
             veto_sayac["skor"] += 1
-            sebep_sk = f"📉 Düşük Skor ({puan}<{TOP5_MIN_SKOR})"
-            skor_out[sym] = {"SKOR": int(puan), "VETO_SEBEP": sebep_sk, "KIRILIM": skor_kirilim, "RS_1G": rs_1d, "RS_4S": rs_4s}
-            veto_adaylar.append({
-                "SEMBOL": sym, "SKOR": puan, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
-                "RS_FARK": rs, "GRUP_STR": it.get("AILE_STR", it["GRUP_STR"]), "SEKTOR": it.get("SEKTOR", ""),
-                "SEBEP": sebep_sk,
-            })
-            continue
+            veto_not_i10 = f"📉 Düşük Skor ({puan}<{TOP5_MIN_SKOR})"
+            durum_kod_i10 = "IZLEME"
+        else:
+            veto_not_i10 = ""
+            durum_kod_i10 = "HAZIR"
 
         if puan >= 80:
             derece = "🔥 A+ KURUMSAL ONAY"
@@ -3805,7 +3816,6 @@ def akilli_top5_sec(
             derece = "⚪ C ZAYIF"
 
         # --- SETUP KİMLİĞİ & İDEAL ALIM BÖLGESİ ---
-        # Hisse EMA34 ustunde sikismadan cikiyorsa SIKISMA PATLAMASI, EMA34 altindan donuyorsa DIP DONUSU onceliklidir
         if vcp_var and fiyat_canli > e34_d:
             setup_tip = "💣 SIKIŞMA PATLAMASI"
         elif div_var:
@@ -3825,10 +3835,12 @@ def akilli_top5_sec(
         if alim_alt > alim_ust:
             alim_alt = round(max(stop_fiyat * 1.005, min(destek_taban, fiyat_canli * 0.985)), 2)
             alim_ust = round(max(alim_alt, fiyat_canli), 2)
-        giris_durum = "🟢 İdeal" if (d_e34_uzak_pct <= 3.5 and d_t3_uzak_pct <= 3.0) else "🟡 Kademeli"
+        giris_durum = "🟢 İdeal" if (d_e34_uzak_pct <= 2.5 and d_t3_uzak_pct <= 3.0) else "🟡 Kademeli"
 
-        puanlilar.append({
+        kayit_v5 = {
             **it,
+            "AILELER": a_list,
+            "AILE_STR": " + ".join(a_list) if a_list else it.get("AILE_STR", it["GRUP_STR"]),
             "RSI": round(float(rsi_4), 1),
             "TARAMA_FIYATI": tarama_fiyati,
             "FIYAT": fiyat_canli,
@@ -3838,6 +3850,9 @@ def akilli_top5_sec(
             "SKOR_KIRILIM": skor_kirilim,
             "DERECE": derece,
             "SETUP_TIP": setup_tip,
+            "DURUM_KOD": durum_kod_i10,
+            "VETO_NOT": veto_not_i10,
+            "E34_UZAK_PCT": round(float(d_e34_uzak_pct), 2),
             "ALIM_ALT": alim_alt,
             "ALIM_UST": alim_ust,
             "GIRIS_DURUM": giris_durum,
@@ -3870,12 +3885,27 @@ def akilli_top5_sec(
             "SR": sr_top5,
             "ARTILAR": artilar[:5],
             "UYARILAR": uyarilar[:2],
-        })
+        }
 
-    puanlilar.sort(key=lambda x: (-x["SKOR"], -x["RR"], -x["RS_FARK"], -x["HACIM_X"], x["SEMBOL"]))
-    # Sektor kotasi kaldirildi — en yuksek PRO v5 puanli ilk 5 hisse dogrudan secilir
+        if puan >= 55:
+            i10_list.append(kayit_v5)
+
+        if durum_kod_i10 == "HAZIR":
+            puanlilar.append(kayit_v5)
+        else:
+            skor_out[sym] = {"SKOR": int(puan), "VETO_SEBEP": veto_not_i10, "KIRILIM": skor_kirilim, "RS_1G": rs_1d, "RS_4S": rs_4s}
+            veto_adaylar.append({
+                "SEMBOL": sym, "SKOR": puan, "FIYAT": fiyat_canli, "GUNLUK_PCT": gunluk_pct,
+                "RS_FARK": rs, "GRUP_STR": kayit_v5["AILE_STR"], "SEKTOR": it.get("SEKTOR", ""),
+                "SEBEP": veto_not_i10,
+            })
+
+    puanlilar.sort(key=lambda x: (-x["SKOR"], abs(x.get("E34_UZAK_PCT", 99.0)), -x["RR"], -x["RS_FARK"], x["SEMBOL"]))
     secilen_top5 = puanlilar[:top_n]
     secilen_sym_set = {x["SEMBOL"] for x in secilen_top5}
+
+    i10_list.sort(key=lambda x: (0 if x["DURUM_KOD"] == "HAZIR" else 1, -x["SKOR"], abs(x.get("E34_UZAK_PCT", 99.0)), -x["RR"], x["SEMBOL"]))
+    del i10_list[10:]
 
     for p_ad in puanlilar:
         if p_ad["SEMBOL"] not in secilen_sym_set:
@@ -4182,13 +4212,14 @@ def build_full_html(
     tr_time, gecen_sure, xu100_20b, xu100_fiyat, xu100_gunluk,
     seans_durum, kaynak_kod, kapsama, hafta_ici_gecici,
     sektor_rs_map=None, dusen_panel_harita=None, radar_history=None,
-    malibaba_df=None,
+    malibaba_df=None, ilk10_list=None,
 ):
     yeni_set = set(yeni_girenler)
     sektor_rs_map = sektor_rs_map if isinstance(sektor_rs_map, dict) else {}
     dusen_panel_harita = dusen_panel_harita if isinstance(dusen_panel_harita, dict) else {}
     radar_history = radar_history if isinstance(radar_history, list) else []
     malibaba_df = malibaba_df if (malibaba_df is not None and isinstance(malibaba_df, pd.DataFrame)) else pd.DataFrame()
+    ilk10_list = ilk10_list if isinstance(ilk10_list, list) else list(top5_list)
 
     def _rr_bar_html(stop_f, guncel_f, hedef_f, compact: bool = False) -> str:
         try:
@@ -4341,12 +4372,7 @@ def build_full_html(
             </details>"""
         delta_html = f'<section class="delta-bar">{yeni_part}{dusen_part}</section>'
 
-    # 0) DİĞER ORTAK ÇIKANLAR (Top 5'te zaten gosterilenler tekrarlanmaz; tek PRO v4 olcegi)
-    top5_sym_set = {it["SEMBOL"] for it in top5_list}
-    ortak_diger = [x for x in ortak_list if x["SEMBOL"] not in top5_sym_set]
-    ortak_diger_n = len(ortak_diger)
-    ortak_n = len(ortak_list)
-    ortak_3plus = sum(1 for x in ortak_list if len(x.get("AILELER", [])) >= 3)
+    # 0) BİRLEŞİK AÇILIR-KAPANIR TABLO: FATHERPRO İLK 10 (Şişmemiş Liderler & Ortak — Tek PRO v5)
     grup_rozet_map = {
         "ANA": '<span class="badge b-dip">🚀 ANA</span>',
         "DÜŞEN": '<span class="badge b-sqz">📊 DÜŞEN</span>',
@@ -4361,89 +4387,96 @@ def build_full_html(
         "TREND & RS": '<span class="badge b-pb">🚀 TREND &amp; RS</span>',
         "MALİBABA": '<span class="badge b-lime">🔥 MALİBABA</span>',
     }
-    ortak_rows = ""
-    if ortak_diger_n > 0:
-        for idx_o, it in enumerate(ortak_diger, start=1):
+    ilk10_n = len(ilk10_list)
+    ilk10_hazir_n = sum(1 for x in ilk10_list if x.get("DURUM_KOD") == "HAZIR")
+    ilk10_izle_n = ilk10_n - ilk10_hazir_n
+    ilk10_sym_set = {x["SEMBOL"] for x in ilk10_list}
+    i10_rows = ""
+    if ilk10_n > 0:
+        for idx_i, it in enumerate(ilk10_list, start=1):
+            sym_i = it["SEMBOL"]
             aileler = it.get("AILELER", [])
-            a_say = len(aileler)
             a_pills = " ".join(aile_rozet_map.get(a, f'<span class="badge b-dip">{a}</span>') for a in aileler)
-            st_txt = " · ".join(it["STRATEJILER"])
-            v_txt = str(it.get("VETO_SEBEP", "")).strip()
-            v_html = f'<div style="margin-top:4px;font-size:11px;color:#fbbf24;">{html.escape(v_txt, quote=True)}</div>' if v_txt else ""
-            rsi_txt = f"{it['RSI']:.1f}" if isinstance(it["RSI"], (int, float)) else "—"
-            o_sr = it.get("SR", {})
-            o_v4 = it.get("V4")
-            o_detail_inner = ""
-            if o_v4:
-                o_rsi_txt = f"{o_v4['RSI']:.1f}" if isinstance(o_v4.get("RSI"), (int, float)) else rsi_txt
-                o_akum = " · Aküm✓" if o_v4.get("AKUM_OK") else ""
-                o_kir_txt = str(it.get("SKOR_KIRILIM", "")).strip()
-                o_kir_html = f'<div style="margin-top:4px;font-size:11px;color:#94a3b8;">📊 {html.escape(o_kir_txt, quote=True)}</div>' if o_kir_txt else ""
-                o_detail_inner += f"""
-                <div class="t5-metrics" style="white-space:normal;">
-                  <div><span>🗓️ Haftalık:</span> <b>{o_v4['W_DURUM']}</b></div>
-                  <div><span>📅 1G EMA34 (≤%6.5):</span> <b>{o_v4['D_E34_VAL']:.2f}</b> · {o_v4['D_E34_DURUM']} {o_v4['D_E200_TAG']}</div>
-                  <div><span>🛡️ Supertrend (10,3):</span> <b>{o_v4['ST_DURUM']}</b></div>
-                  <div><span>⏱️ 4S T3 / EMA34:</span> <b>{o_v4['T3_DURUM']}</b> · {o_v4['EMA34_DURUM']}</div>
-                  <div><span>⚡ MACD (4S+1G):</span> <b>{o_v4['MACD_DURUM']}</b></div>
-                  <div><span>📐 ATR &amp; ADX:</span> <b>%{o_v4['ATR_PCT']:.1f}</b> · ADX {o_v4['ADX_DURUM']}</div>
-                  <div><span>🎯 İdeal Alım Bölgesi:</span> <b>{o_v4['ALIM_ALT']:.2f} – {o_v4['ALIM_UST']:.2f} ₺</b> ({o_v4['GIRIS_DURUM']})</div>
-                  <div><span>🛡️ Stop / Hedef:</span> <b>{o_v4['STOP_FIYAT']:.2f}</b> ({o_v4['STOP_YUZDE']:.1f}%) → <b>{o_v4['HEDEF_FIYAT']:.2f}</b> (+{o_v4['HEDEF_YUZDE']:.1f}% · {o_v4['RR']}R)</div>
-                  <div><span>📊 RSI / Hacim / RS:</span> <b>{o_rsi_txt}</b> · {o_v4['HACIM_X']:.1f}x ({o_v4['HACIM_M']:.1f}M ₺{o_akum}) · RS {o_v4['RS_FARK']:+.1f}%</div>
-                </div>{o_kir_html}"""
-            if o_sr.get("d1") and o_sr.get("r1"):
-                o_detail_inner += f"""
-                <div class="sr-strip t5-sr" style="margin-bottom:0;">
-                  <div class="sr-pill sr-sup"><span class="sr-lbl">🟢 D1</span> {sr_etiket_fmt(o_sr['d1'])}</div>
-                  <div class="sr-pill sr-sup"><span class="sr-lbl">🟢 D2</span> {sr_etiket_fmt(o_sr['d2'])}</div>
-                  <div class="sr-pill sr-res"><span class="sr-lbl">🔴 R1</span> {sr_etiket_fmt(o_sr['r1'])}</div>
-                  <div class="sr-pill sr-res"><span class="sr-lbl">🔴 R2</span> {sr_etiket_fmt(o_sr['r2'])}</div>
+            hazir_mi = it.get("DURUM_KOD") == "HAZIR"
+            dur_badge = (
+                '<span class="badge b-pb">🟢 ALIM HAZIR</span>'
+                if hazir_mi
+                else '<span class="badge b-gold">🟡 İZLEME</span>'
+            )
+            sk_v = int(it.get("SKOR", 0))
+            if sk_v >= 75:
+                sk_clr, sk_cls = "#a3e635", "b-lime"
+            elif sk_v >= 70:
+                sk_clr, sk_cls = "#22d3ee", "b-dip"
+            else:
+                sk_clr, sk_cls = "#fbbf24", "b-gold"
+            sk_short = "A+" if sk_v >= 80 else ("A" if sk_v >= 70 else "B")
+            e34_pct = float(it.get("E34_UZAK_PCT", 0.0))
+            e34_clr = "#34d399" if 0.0 <= e34_pct <= 2.5 else ("#fbbf24" if e34_pct <= 4.0 else "#fb7185")
+            rsi_txt = f"{it['RSI']:.1f}" if isinstance(it.get("RSI"), (int, float)) else "—"
+            akum_ek = " · Aküm✓" if it.get("AKUM_OK") else ""
+            sr_i = it.get("SR", {})
+            sr_strip_h = ""
+            if sr_i.get("d1") and sr_i.get("r1"):
+                sr_strip_h = f"""
+                <div class="sr-strip t5-sr" style="margin-top:8px;margin-bottom:8px;">
+                  <div class="sr-pill sr-sup"><span class="sr-lbl">🟢 D1</span> {sr_etiket_fmt(sr_i['d1'])}</div>
+                  <div class="sr-pill sr-sup"><span class="sr-lbl">🟢 D2</span> {sr_etiket_fmt(sr_i['d2'])}</div>
+                  <div class="sr-pill sr-res"><span class="sr-lbl">🔴 R1</span> {sr_etiket_fmt(sr_i['r1'])}</div>
+                  <div class="sr-pill sr-res"><span class="sr-lbl">🔴 R2</span> {sr_etiket_fmt(sr_i['r2'])}</div>
                 </div>"""
-            o_sr_row = ""
-            if o_detail_inner:
-                o_sr_row = f"""
-            <tr class="ortak-sr-row{' row-gold' if a_say >= 3 else ''}">
-              <td colspan="7" style="padding:2px 13px 14px 13px;border-bottom:1px solid rgba(255,255,255,0.08);white-space:normal;">
-                {o_detail_inner}
+            uy_list = list(it.get("UYARILAR", []))
+            v_not = str(it.get("VETO_NOT", "")).strip()
+            uy_html = ""
+            if v_not:
+                uy_html += f'<div class="t5-warn" style="color:#fcd34d;">{html.escape(v_not, quote=True)}</div>'
+            if uy_list:
+                uy_html += f'<div class="t5-warn">⚠️ <b>Dikkat:</b> {html.escape(" · ".join(uy_list), quote=True)}</div>'
+            arti_str = html.escape(" · ".join(it.get("ARTILAR", [])), quote=True) or "Çoklu zaman dilimi dengeli görünüm"
+            i10_rows += f"""
+            <tr class="acc-row{' row-gold' if hazir_mi else ''}" data-sym="{sym_i}" onclick="toggleIlk10('{sym_i}')">
+              <td class="sub">{idx_i}</td>
+              <td>{make_tv_link(sym_i, 'D', 'sym-link')}{yeni_rozet(sym_i)} <span class="sub" style="display:inline;color:{e34_clr};font-weight:700;margin-left:5px;">E34 {e34_pct:+.1f}%</span><div class="sub">{sektor_etiket(sym_i)} <span style="color:#71717a;">· {html.escape(str(it.get('SETUP_TIP','')), quote=True)}</span></div></td>
+              <td class="num" style="text-align:center !important;"><b class="mono" style="font-size:15px;color:{sk_clr};">{sk_v}</b><div><span class="badge {sk_cls}" style="font-size:9.5px;padding:1px 6px;">{sk_short}</span></div></td>
+              <td>{dur_badge}</td>
+              <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{a_pills}</div></td>
+              <td class="num price">{fiyat_15m_html(sym_i, float(it['TARAMA_FIYATI']), str(it['MUM']))}</td>
+              <td class="num"><b class="mono" style="color:#34d399;">{it['RR']:.1f}R</b><div class="sub">Stop {it['STOP_YUZDE']:.1f}%</div></td>
+              <td class="num"><span class="acc-btn" id="btn-{sym_i}">▾ Detay</span></td>
+            </tr>
+            <tr class="acc-det" id="det-{sym_i}" style="display:none;">
+              <td colspan="8" style="padding:4px 14px 14px 14px;background:#060609;border-bottom:1px solid rgba(255,255,255,0.09);white-space:normal;">
+                <div class="t5-metrics" style="white-space:normal;">
+                  <div><span>🗓️ Haftalık:</span> <b>{it['W_DURUM']}</b></div>
+                  <div><span>📅 1G EMA34 (≤%6.5):</span> <b>{it['D_E34_VAL']:.2f}</b> · {it['D_E34_DURUM']} {it['D_E200_TAG']}</div>
+                  <div><span>🛡️ Supertrend (10,3):</span> <b>{it['ST_DURUM']}</b></div>
+                  <div><span>⏱️ 4S T3 / EMA34:</span> <b>{it['T3_DURUM']}</b> · {it['EMA34_DURUM']}</div>
+                  <div><span>⚡ MACD (4S+1G):</span> <b>{it['MACD_DURUM']}</b></div>
+                  <div><span>📐 ATR &amp; ADX:</span> <b>%{it['ATR_PCT']:.1f}</b> · ADX {it['ADX_DURUM']}</div>
+                  <div><span>🎯 İdeal Alım Bölgesi:</span> <b>{it['ALIM_ALT']:.2f} – {it['ALIM_UST']:.2f} ₺</b> ({it['GIRIS_DURUM']})</div>
+                  <div><span>🛡️ Stop / Hedef:</span> <b>{it['STOP_FIYAT']:.2f}</b> ({it['STOP_YUZDE']:.1f}%) → <b>{it['HEDEF_FIYAT']:.2f}</b> (+{it['HEDEF_YUZDE']:.1f}% · {it['RR']}R)</div>
+                  <div><span>📊 RSI / Hacim / RS:</span> <b>{rsi_txt}</b> · {it['HACIM_X']:.1f}x ({it['HACIM_M']:.1f}M ₺{akum_ek}) · RS {it['RS_FARK']:+.1f}%</div>
+                </div>
+                <div class="sub" style="margin:6px 0 2px;color:#94a3b8;">📊 {html.escape(str(it.get('SKOR_KIRILIM','')), quote=True)} · <span style="color:#71717a;">RS 1A:{it.get('RS_1G',0):+.1f}% / 10G:{it.get('RS_4S',0):+.1f}%</span></div>
+                {sr_strip_h}
+                {_rr_bar_html(it['STOP_FIYAT'], it['FIYAT'], it['HEDEF_FIYAT'], compact=False)}
+                <div class="sub" style="margin-top:6px;color:#d4d4d8;"><b>Stratejiler:</b> {html.escape(' · '.join(it.get('STRATEJILER', [])), quote=True)}</div>
+                <div class="t5-comment" style="margin-top:6px;">💡 <b>Özet:</b> {arti_str}</div>
+                {uy_html}
               </td>
             </tr>"""
-            o_skor = int(it.get("SKOR", 0))
-            o_derece = str(it.get("DERECE", "—"))
-            o_stip = html.escape(str(it.get("SKOR_DETAY", "")), quote=True)
-            if o_skor <= 0:
-                o_sk_html = f'<b class="mono" style="font-size:13.5px;color:#71717a;" title="{o_stip}">—</b>'
-            else:
-                if o_skor >= 80:
-                    o_sk_clr, o_sk_cls = "#fbbf24", "b-gold"
-                elif o_skor >= 70:
-                    o_sk_clr, o_sk_cls = "#38bdf8", "b-dip"
-                else:
-                    o_sk_clr, o_sk_cls = "#a1a1aa", "b-ema"
-                o_sk_html = f'<b class="mono" style="font-size:14.5px;color:{o_sk_clr};" title="{o_stip}">{o_skor}</b><div><span class="badge {o_sk_cls}" style="font-size:9.5px;padding:1px 6px;" title="{o_stip}">{o_derece}</span></div>'
-            ortak_rows += f"""
-            <tr class="{'row-gold' if a_say >= 3 else ''}" data-sym="{it['SEMBOL']}">
-              <td class="sub"{' style="border-bottom:none;"' if o_sr_row else ''}>{idx_o}</td>
-              <td{' style="border-bottom:none;"' if o_sr_row else ''}>{make_tv_link(it['SEMBOL'])}{yeni_rozet(it['SEMBOL'])}{f'<div class="sub">{sektor_etiket(it["SEMBOL"])}</div>' if sektor_map.get(it['SEMBOL']) else ''}</td>
-              <td class="num" style="text-align:center !important;{'border-bottom:none;' if o_sr_row else ''}">{o_sk_html}</td>
-              <td{' style="border-bottom:none;"' if o_sr_row else ''}><div style="display:flex;flex-wrap:wrap;gap:4px;">{a_pills}</div></td>
-              <td class="num price"{' style="border-bottom:none;"' if o_sr_row else ''}>{fiyat_15m_html(it['SEMBOL'], it['FIYAT'], it['MUM'])}</td>
-              <td class="num"{' style="border-bottom:none;"' if o_sr_row else ''}>{rsi_txt}</td>
-              <td style="color:#d4d4d8;font-size:12px;white-space:normal;{'border-bottom:none;' if o_sr_row else ''}">{html.escape(st_txt, quote=True)}{v_html}</td>
-            </tr>{o_sr_row}"""
-        ortak_tablo = f"""
-        <div class="radar-box" id="ortak" style="border-color:rgba(245,158,11,.28);margin-top:16px;">
-          <div class="radar-hdr" style="color:#fbbf24;">
-            <span>⭐ DİĞER ORTAK ÇIKANLAR (2+ AİLE · {ortak_diger_n} Hisse — Top 5'tekiler Hariç)</span>
-            <span class="sub">Tek PRO v5 Puanı · 3+ Aile: <b style="color:#fcd34d;">{ortak_3plus}</b> · Toplam Ortak: <b>{ortak_n}</b></span>
-          </div>
-          <div class="twrap"><table class="tbl">
+        ilk10_tablo = f"""
+        <div class="twrap" id="ortak">
+          <table class="tbl" id="i10tbl">
             <thead><tr>
-              <th>#</th><th>SEMBOL</th><th class="num" style="text-align:center !important;">PRO v5</th><th>STRATEJİ AİLELERİ</th>
-              <th class="num">TARAMA / GÜNCEL</th><th class="num">RSI 14</th><th>STRATEJİLER / VETO</th>
-            </tr></thead><tbody>{ortak_rows}</tbody></table></div>
+              <th>#</th><th>HİSSE / EMA34</th><th class="num" style="text-align:center !important;">SKOR</th><th>DURUM</th>
+              <th>AİLELER</th><th class="num">TARAMA / GÜNCEL</th><th class="num">R:R</th><th class="num">DETAY</th>
+            </tr></thead>
+            <tbody>{i10_rows}</tbody>
+          </table>
         </div>"""
     else:
-        ortak_tablo = '<div id="ortak" class="sub" style="margin-top:12px;">⭐ Top 5 dışında başka ortak (2+ aile) aday bulunmuyor.</div>'
+        ilk10_tablo = '<div class="empty" id="ortak">🧠 Şu an hard veto kapılarını ve ≥55 kalite barajını geçen aday bulunamadı.</div>'
 
     # BIST100 canlı günlük yüzde rozeti
     if xu100_fiyat is not None and xu100_gunluk is not None:
@@ -4905,8 +4938,8 @@ def build_full_html(
             </tr></thead><tbody>{tk_rows}</tbody></table></div>
         </div>"""
 
-    # Veto Cekmecesi (Top 5 ve Diger Ortak Cikanlar disindaki en yuksek puanli vetolular)
-    gosterilen_ortak_set = top5_sym_set | {x["SEMBOL"] for x in ortak_diger}
+    # Veto Cekmecesi (Ilk 10 disindaki en yuksek puanli vetolular)
+    gosterilen_ortak_set = set(ilk10_sym_set)
     veto_kalan = [va for va in veto_adaylar if va["SEMBOL"] not in gosterilen_ortak_set]
     veto_drawer_html = ""
     if veto_kalan:
@@ -5268,6 +5301,11 @@ def build_full_html(
       border-radius: 12px; padding: 11px 14px;
     }}
     .veto-drawer summary {{ cursor: pointer; font-size: 12.5px; font-weight: 700; color: #fbbf24; }}
+    .acc-row {{ cursor: pointer; transition: background .12s ease; }}
+    .acc-row:hover {{ background: rgba(34,211,238,.06) !important; }}
+    .acc-btn {{ display: inline-block; font-size: 11px; font-weight: 700; color: #22d3ee; background: rgba(34,211,238,.08); border: 1px solid rgba(34,211,238,.28); padding: 3px 9px; border-radius: 999px; white-space: nowrap; }}
+    .acc-toggle-all {{ background: var(--surface-2); color: #e4e4e7; border: 1px solid var(--border); border-radius: 999px; padding: 5px 12px; font-size: 11.5px; font-weight: 700; cursor: pointer; white-space: nowrap; }}
+    .acc-toggle-all:hover {{ border-color: #22d3ee; color: #22d3ee; }}
     .footer {{ text-align: center; font-size: 11.5px; color: var(--muted); padding-top: 8px; }}
   </style>
 </head>
@@ -5279,7 +5317,7 @@ def build_full_html(
         <span style="font-size:12px;font-weight:500;color:#94a3b8;">🕒 {tr_time} (30 dk otomatik)</span>
       </div>
       <div class="nav">
-        <a href="#top5" class="nav-ai">🧠 Top 5 &amp; Ortak ({top5_n}+{ortak_diger_n})</a>
+        <a href="#top5" class="nav-ai">🧠 İlk 10 ({ilk10_hazir_n}+{ilk10_izle_n})</a>
         <a href="#dusen" class="nav-orange">📊 Düşen Kırılımı ({dk_toplam_hits})</a>
         <a href="#ana" class="nav-blue">🚀 Dip &amp; EMA ({ana_n})</a>
         <a href="#td" class="nav-green">🎯 TD Sequential ({len(td_sonuclar)})</a>
@@ -5321,16 +5359,18 @@ def build_full_html(
 
     {delta_html}
 
-    <!-- 0) BİRLEŞİK PANEL: FATHERPRO TOP 5 & ORTAK ADAYLAR (TEK PRO v4 PUANLAMA) -->
-    <div class="sec-div" style="color:#22d3ee;"><span>01 · FATHERPRO TOP 5 &amp; ORTAK</span></div>
+    <!-- 0) TEK BİRLEŞİK AÇILIR-KAPANIR PANEL: FATHERPRO İLK 10 (ŞİŞMEMİŞ LİDERLER & ORTAK · PRO v5) -->
+    <div class="sec-div" style="color:#22d3ee;"><span>01 · FATHERPRO İLK 10</span></div>
     <section class="panel panel-ai" id="top5">
       <div class="phdr">
-        <div class="ptitle">🧠 FATHERPRO TOP 5 &amp; ORTAK ÇIKANLAR · PRO v5 (SKOR ≥ {TOP5_MIN_SKOR} · SEKTÖR KOTASIZ)</div>
-        <div class="pmeta">Trend/Yapı (30) · Giriş/R:R/ATR (35) · Para/RS 1A+10G (35) · Veto: <b>Likidite {veto_ozet['likidite']} · Gitmiş {veto_ozet['uzaklik']} · Direnç {veto_ozet['direnc']} · Tavan/Taban {veto_ozet['tavan']} · Trend {veto_ozet.get('trend', 0)} · Endeks {veto_ozet['endeks']} · Skor&lt;{TOP5_MIN_SKOR} {veto_ozet.get('skor', 0)}</b></div>
+        <div>
+          <div class="ptitle">🧠 FATHERPRO İLK 10 · ŞİŞMEMİŞ LİDERLER &amp; ORTAK (PRO v5)</div>
+          <div class="pmeta">🟢 Alım Hazır: <b>{ilk10_hazir_n}</b> · 🟡 İzleme: <b>{ilk10_izle_n}</b> · 10G RS ≤±%10 · ≥50M ₺ Likidite Tabanı · Satıra tıkla, detay açılsın · Veto: <b>L:{veto_ozet['likidite']} · U:{veto_ozet['uzaklik']} · D:{veto_ozet['direnc']} · T:{veto_ozet['tavan']} · Tr:{veto_ozet.get('trend', 0)}</b></div>
+        </div>
+        <button class="acc-toggle-all" type="button" onclick="toggleAllIlk10(this)">▾ Tümünü Aç</button>
       </div>
-      <div class="t5-grid">{top5_cards_html}</div>
+      {ilk10_tablo}
       {takip_html}
-      {ortak_tablo}
       {veto_drawer_html}
     </section>
 
@@ -5495,6 +5535,27 @@ def build_full_html(
         else if (mode === 'e200') ok = tr.dataset.e200 === '1';
         tr.style.display = ok ? '' : 'none';
       }});
+    }}
+    function toggleIlk10(sym) {{
+      if (window.event && window.event.target && window.event.target.closest && window.event.target.closest('a')) return;
+      var det = document.getElementById('det-' + sym);
+      var btn = document.getElementById('btn-' + sym);
+      if (!det) return;
+      var open = det.style.display === 'none' || det.style.display === '';
+      det.style.display = open ? 'table-row' : 'none';
+      if (btn) btn.textContent = open ? '▴ Kapat' : '▾ Detay';
+    }}
+    function toggleAllIlk10(btnEl) {{
+      var dets = document.querySelectorAll('#i10tbl .acc-det');
+      var anyClosed = false;
+      dets.forEach(d => {{ if (d.style.display === 'none' || d.style.display === '') anyClosed = true; }});
+      dets.forEach(d => {{
+        d.style.display = anyClosed ? 'table-row' : 'none';
+        var sym = d.id.replace('det-', '');
+        var b = document.getElementById('btn-' + sym);
+        if (b) b.textContent = anyClosed ? '▴ Kapat' : '▾ Detay';
+      }});
+      if (btnEl) btnEl.textContent = anyClosed ? '▴ Tümünü Kapat' : '▾ Tümünü Aç';
     }}
   </script>
 </body>

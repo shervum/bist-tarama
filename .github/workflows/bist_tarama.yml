@@ -1,12 +1,10 @@
 name: FATHERPRO 30 Dakikalık Otomatik Tarama
 
 on:
-  schedule:
-    # Pazartesi-Cuma, 10:17 - 17:47 TRT arasi her 30 dk (07:17 - 14:47 UTC)
-    # Yoğun :00/:05/:30/:35 dakikalari yerine off-peak (17,47) secilerek ilk taramanin ~10:30 TRT civari bitmesi hedeflenir
-    - cron: '17,47 7-14 * * 1-5'
-    # Pazartesi-Cuma, 18:24 TRT tetiklenir -> tarama.py 18:27 TRT'de (18:10 karanlik oda + 15 dk TV gecikmesi sonrasi) resmi kapanis taramasini yapar
-    - cron: '24 15 * * 1-5'
+  # Zamanlama artik dis tetikleyici (cron-job.org) uzerinden workflow_dispatch ile TAM DAKIKASINDA yapilir:
+  # - Seans ici: Hafta ici 10:20 - 17:50 TRT her 30 dk (20,50 10-17 * * 1-5)
+  # - Resmi kapanis: Hafta ici 18:27 TRT (27 18 * * 1-5)
+  # (GitHub'in ucretsiz schedule kuyrugu 15-80 dk gecikip tetik dusurdugu icin kaldirildi.)
   workflow_dispatch:
     inputs:
       force_gsheet:
@@ -27,7 +25,7 @@ concurrency:
 jobs:
   tara:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     outputs:
       has_site: ${{ steps.site_check.outputs.has_site }}
 

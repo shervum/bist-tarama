@@ -3210,6 +3210,8 @@ def _pro_v5_tek_hisse_analiz(
         if e200_duvar_yakin:
             hedef_fiyat = min(hedef_fiyat, e200_d)
 
+        stop_fiyat = round(stop_fiyat, 2)
+        hedef_fiyat = round(hedef_fiyat, 2)
         stop_yuzde = (stop_fiyat - fiyat_canli) / fiyat_canli * 100.0 if fiyat_canli > 0 else 0.0
         hedef_yuzde = (hedef_fiyat - fiyat_canli) / fiyat_canli * 100.0 if fiyat_canli > 0 else 0.0
         risk_tl = max(fiyat_canli - stop_fiyat, 0.01)
@@ -3618,6 +3620,36 @@ def _pro_v5_tek_hisse_analiz(
         else:
             giris_durum = "🟡 Kademeli"
 
+        # --- KULLANICI DOSTU TEK SATIR ÖZET (FATHERPRO İLK10 + HİSSE RÖNTGENİ ORTAK) ---
+        ozet_parca = []
+        if np.isfinite(e34_d) and e34_d > 0:
+            if d_e34_uzak_pct >= 0.0:
+                e34_dur_ek = " · şişmemiş" if d_e34_uzak_pct <= 2.5 else (" · şişmiş" if d_e34_uzak_pct > 6.5 else "")
+                ozet_parca.append(f"1G EMA34 ({e34_d:.2f}) üzerinde ({d_e34_uzak_pct:+.1f}%{e34_dur_ek})")
+            else:
+                ozet_parca.append(f"1G EMA34 ({e34_d:.2f}) altında ({d_e34_uzak_pct:+.1f}%)")
+        if np.isfinite(e200_d) and e200_d > 0:
+            e200_fark_pct = (fiyat_canli - e200_d) / e200_d * 100.0
+            ozet_parca.append(
+                f"EMA200 ({e200_d:.2f}) {'üzerinde' if e200_fark_pct >= 0 else 'altında'} ({e200_fark_pct:+.1f}%)"
+            )
+        if np.isfinite(w_t3_val) and w_t3_val > 0:
+            wt3_fark_pct = (fiyat_canli - w_t3_val) / w_t3_val * 100.0
+            w_tag = "AL'da" if (w_t3_yesil and w_t3_ustunde) else ("dönüşte" if (w_t3_yesil or w_t3_ustunde) else "SAT'ta")
+            ozet_parca.append(f"Haftalık T3 ({w_t3_val:.2f}) {w_tag} ({wt3_fark_pct:+.1f}%)")
+        d1_lv = sr_top5.get("d1")
+        r1_lv = sr_top5.get("r1")
+        if isinstance(d1_lv, dict) and d1_lv.get("fiyat") is not None:
+            ozet_parca.append(f"D1 desteği {float(d1_lv['fiyat']):.2f} ({float(d1_lv['pct']):+.1f}%)")
+        if isinstance(r1_lv, dict) and r1_lv.get("fiyat") is not None:
+            ozet_parca.append(f"R1 direnci {float(r1_lv['fiyat']):.2f} ({float(r1_lv['pct']):+.1f}%)")
+        ek_artilar = [
+            a for a in artilar
+            if not a.startswith("1G EMA34") and not a.startswith("Haftalık Tillson T3")
+        ]
+        ozet_parca.extend(ek_artilar[:3])
+        ozet_str = " · ".join(ozet_parca) if ozet_parca else "Çoklu zaman dilimi dengeli görünüm"
+
         kayit_v5 = {
             **it,
             "STRATEJILER": st_list_v5,
@@ -3666,6 +3698,7 @@ def _pro_v5_tek_hisse_analiz(
             "HEDEF_YUZDE": round(hedef_yuzde, 2),
             "RR": round(rr_orani, 1),
             "SR": sr_top5,
+            "OZET_STR": ozet_str,
             "ARTILAR": artilar[:5],
             "UYARILAR": uyarilar[:2],
             "_ST4_AL": st4_al,
@@ -4171,6 +4204,7 @@ def tum_bist_analiz_json_olustur(
             "vn": v_not,
             "kv": kv_yorum,
             "ov": ov_yorum,
+            "oz": str(kayit.get("OZET_STR", "")),
             "art": list(kayit.get("ARTILAR", [])),
             "uy": list(kayit.get("UYARILAR", [])),
         }
@@ -4402,7 +4436,8 @@ def build_full_html(
                 uy_html += f'<div class="t5-warn" style="color:#fcd34d;">{html.escape(v_not, quote=True)}</div>'
             if uy_list:
                 uy_html += f'<div class="t5-warn">⚠️ <b>Dikkat:</b> {html.escape(" · ".join(uy_list), quote=True)}</div>'
-            arti_str = html.escape(" · ".join(it.get("ARTILAR", [])), quote=True) or "Çoklu zaman dilimi dengeli görünüm"
+            ozet_txt = str(it.get("OZET_STR", "")).strip() or " · ".join(it.get("ARTILAR", [])) or "Çoklu zaman dilimi dengeli görünüm"
+            arti_str = html.escape(ozet_txt, quote=True)
             st_kisa_str = html.escape(" · ".join(it.get("STRATEJILER", [])), quote=True)
             st_satir_h = f'<div class="sub" style="color:#94a3b8;margin-top:3px;line-height:1.35;">{st_kisa_str}</div>' if st_kisa_str else ""
             i10_rows += f"""
@@ -5592,7 +5627,8 @@ def build_full_html(
         + _rgSrPill('🟢 D1', sr.d1, 'sr-sup') + _rgSrPill('🟢 D2', sr.d2, 'sr-sup')
         + _rgSrPill('🔴 R1', sr.r1, 'sr-res') + _rgSrPill('🔴 R2', sr.r2, 'sr-res') + '</div>';
 
-      var artHtml = (it.art && it.art.length) ? '<div class="t5-comment" style="margin-top:6px;">💡 <b>Öne Çıkanlar:</b> ' + escH(it.art.join(' · ')) + '</div>' : '';
+      var ozTxt = it.oz || ((it.art && it.art.length) ? it.art.join(' · ') : '');
+      var artHtml = ozTxt ? '<div class="t5-comment" style="margin-top:6px;">💡 <b>Özet:</b> ' + escH(ozTxt) + '</div>' : '';
       var uyHtml = (it.uy && it.uy.length) ? '<div class="t5-warn">⚠️ <b>Dikkat:</b> ' + escH(it.uy.join(' · ')) + '</div>' : '';
       var akumTxt = it.ak ? ' · Aküm✓' : '';
       var medTxt = it.mc20 != null ? (' · 20G Med: ' + Number(it.mc20).toFixed(1) + 'M ₺') : '';

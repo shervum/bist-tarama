@@ -12,6 +12,11 @@ on:
         required: false
         type: boolean
         default: false
+      force_holiday:
+        description: 'Tatil / hafta sonu olsa bile taramayi zorla calistir'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -57,6 +62,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           FORCE_GSHEET: ${{ github.event.inputs.force_gsheet || 'false' }}
+          FORCE_HOLIDAY: ${{ github.event.inputs.force_holiday || 'false' }}
         run: python tarama.py
 
       - name: İlk tespit hafızasını önbelleğe kaydet

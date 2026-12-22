@@ -2291,8 +2291,10 @@ def main():
 
     seans_acik = seans_durum == "ACIK"
     kapanis_modu = not seans_acik
-    # TV 15dk gecikmeli oldugu icin 10:20 TRT sonrasinda bugunun yeni gunluk barini olusturmaya izin ver
-    tv_yeni_bar_izin = (not bugun_tatil) and (dk_now >= 10 * 60 + 20)
+    # TV 15dk gecikmeli oldugu icin bugunun yeni barini yalnizca 10:20 TRT sonrasinda olustur;
+    # son_islem_gunu gecmis bir gunse (00:00-09:59 dunun kapanisi veya hafta sonu) Yahoo'nun eksik/NaN biraktigi
+    # son kapanis gununu TV OHLCV ile tamamlamaya izin ver.
+    tv_yeni_bar_izin = (son_islem_gunu < simdi_ist.date()) or ((not bugun_tatil) and (dk_now >= 10 * 60 + 20))
     # Hafta ici gecici kontrolu: Cuma tatilse Persembe kapanisindan sonra hafta kapanmistir
     kalan_is_gunu = any(
         not _bist_tatil_mi(son_islem_gunu + timedelta(days=offset))

@@ -2228,13 +2228,14 @@ def main():
     bugun_tatil = _bist_tatil_mi(simdi_ist.date())
     bugun_yarim = _bist_yarim_gun_mu(simdi_ist.date())
 
-    # 15) BIST resmi tatil gunlerinde otomatik zamanlanmis taramayi atla (manuel calistirma izinlidir)
-    if bugun_tatil and event_name == "schedule":
+    # 15) BIST resmi tatil gunlerinde ve yarim gun 13:45 sonrasinda otomatik taramayi atla (force_holiday/force_gsheet ile manuel izinli)
+    force_holiday = os.environ.get("FORCE_HOLIDAY", "").strip().lower() in ("1", "true", "yes")
+    force_gs_env = os.environ.get("FORCE_GSHEET", "").strip().lower() in ("1", "true", "yes")
+    if bugun_tatil and (not force_holiday) and (not force_gs_env):
         print(f"[TAKVIM] {simdi_ist.strftime('%d.%m.%Y')} BIST tatil/hafta sonu — otomatik tarama atlandi.")
         return
 
-    # Yarim gunlerde (arefe / 28 Ekim) 12:40 kapanisi sonrasi 13:45'ten sonraki zamanlanmis taramalari atla
-    if bugun_yarim and event_name == "schedule" and (simdi_ist.hour * 60 + simdi_ist.minute) > (13 * 60 + 45):
+    if bugun_yarim and (not force_holiday) and (not force_gs_env) and (simdi_ist.hour * 60 + simdi_ist.minute) > (13 * 60 + 45):
         print(f"[TAKVIM] {simdi_ist.strftime('%d.%m.%Y %H:%M')} BIST yarim gun seansi sona erdi — ogleden sonra taramasi atlandi.")
         return
 
@@ -3873,7 +3874,7 @@ def build_full_html(
             i10_rows += f"""
             <tr class="acc-row{' row-gold' if hazir_mi else ''}" data-sym="{sym_i}" onclick="toggleIlk10('{sym_i}')">
               <td class="sub">{idx_i}</td>
-              <td>{make_tv_link(sym_i, 'D', 'sym-link')}{yeni_rozet(sym_i)} <span class="sub" style="display:inline;color:{e34_clr};font-weight:700;margin-left:5px;">E34 {e34_pct:+.1f}%</span><div class="sub">{sektor_etiket(sym_i)} <span style="color:#71717a;">· {html.escape(str(it.get('SETUP_TIP','')), quote=True)}</span></div></td>
+              <td>{make_tv_link(sym_i, 'D', 'sym-link')}{yeni_rozet(sym_i)} <span class="sub" style="display:inline;color:{e34_clr};font-weight:700;margin-left:5px;">E34 {e34_pct:+.1f}%</span><div class="sub">{sektor_etiket(sym_i)}</div></td>
               <td class="num" style="text-align:center !important;"><b class="mono" style="font-size:15px;color:{sk_clr};">{sk_v}</b><div><span class="badge {sk_cls}" style="font-size:9.5px;padding:1px 6px;">{sk_short}</span></div></td>
               <td>{dur_badge}</td>
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{a_pills}</div>{st_satir_h}</td>
@@ -5538,7 +5539,7 @@ def google_sheets_aktar(
                 ws_map[sekme_ad],
                 grup_verileri[sekme_ad],
                 sep,
-                ustune_yaz=(sekme_ad == "FATHERPRO_ILK10"),
+                ustune_yaz=(sekme_ad in ("FATHERPRO_ILK10", "MALIBABA")),
             )
             ozet_log.append(f"{sekme_ad}:+{yeni_n}/{gunc_n}")
 
@@ -5587,10 +5588,18 @@ def telegram_bildirim_gonder(
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_raw = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
+    bugun_str = simdi_ist.strftime("%d.%m.%Y")
+    onceki_tg_tarih = prev_tg_state.get("TG_TARIH", {}).get("saat", "") if isinstance(prev_tg_state.get("TG_TARIH"), dict) else ""
+    ayni_gun = (onceki_tg_tarih == bugun_str)
+
+    # Ayni gunde tum TG_ILK10 kayitlari flip-flop korumasi icin sayilir;
+    # yeni gunde ise yalnizca dun kapanista aktif kalmis (aktif=True) kayitlar korunur,
+    # dun dusenler ertesi sabah 10:20'de taze girerse tekrar bildirilir.
     onceki_i10_map = {}
     for k, v in prev_tg_state.items():
         if k.startswith("TG_ILK10:") and isinstance(v, dict):
-            onceki_i10_map[k.split(":", 1)[1]] = str(v.get("durum", "IZLEME"))
+            if ayni_gun or bool(v.get("aktif", False)):
+                onceki_i10_map[k.split(":", 1)[1]] = str(v.get("durum", "IZLEME"))
 
     yeni_i10 = []
     yukselen_sym = set()
@@ -5634,31 +5643,27 @@ def telegram_bildirim_gonder(
     yeni_kanal_ozet = chat_hash != onceki_chat_hash
     tam_ozet_modu = kapanis_ozeti_gonder or yeni_kanal_ozet
 
-    # Gun ici flip-flop korumasi: ayni gun icinde bildirilen TG_ILK10 kayitlari gun sonuna kadar korunur
-    bugun_str = simdi_ist.strftime("%d.%m.%Y")
-    onceki_tg_tarih = prev_tg_state.get("TG_TARIH", {}).get("saat", "") if isinstance(prev_tg_state.get("TG_TARIH"), dict) else ""
+    # Gun ici flip-flop korumasi: ayni gun icinde bildirilen kayitlar aktif=False olarak gun sonuna kadar tutulur
     aday_tg_state = {}
-    if onceki_tg_tarih == bugun_str:
+    if ayni_gun:
         for k, v in prev_tg_state.items():
             if k.startswith("TG_ILK10:") and isinstance(v, dict):
-                aday_tg_state[k] = dict(v)
-    else:
-        for k, v in prev_tg_state.items():
-            if k.startswith("TG_ILK10:") and isinstance(v, dict):
-                if str(v.get("saat", "")).startswith(bugun_str):
-                    aday_tg_state[k] = dict(v)
+                cp = dict(v)
+                cp["aktif"] = False
+                aday_tg_state[k] = cp
 
     for it in ilk10_list:
         s = it["SEMBOL"]
         k = f"TG_ILK10:{s}"
         dur = str(it.get("DURUM_KOD", "IZLEME"))
-        if k in prev_tg_state and isinstance(prev_tg_state[k], dict):
+        if s in onceki_i10_map and k in prev_tg_state and isinstance(prev_tg_state[k], dict):
             eski_v = dict(prev_tg_state[k])
             if dur == "HAZIR":
                 eski_v["durum"] = "HAZIR"
+            eski_v["aktif"] = True
             aday_tg_state[k] = eski_v
         else:
-            aday_tg_state[k] = {"saat": tr_time, "fiyat": round(float(it["FIYAT"]), 2), "durum": dur}
+            aday_tg_state[k] = {"saat": tr_time, "fiyat": round(float(it["FIYAT"]), 2), "durum": dur, "aktif": True}
 
     aday_tg_state["TG_REJIM"] = {"saat": simdiki_rejim, "fiyat": float(xu100_info.get("skor", 50))}
     aday_tg_state["TG_OZET"] = {"saat": ozet_etiket if kapanis_ozeti_gonder else onceki_ozet, "fiyat": 1.0}

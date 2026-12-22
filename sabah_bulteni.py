@@ -91,8 +91,8 @@ def _ticker_son_ve_degisim(ticker: str) -> Optional[dict]:
         # Canli/intraday daha taze fiyat varsa fast_info'dan guncelle
         try:
             fi = tk.fast_info
-            lp = fi.get("lastPrice") if hasattr(fi, "get") else getattr(fi, "last_price", None)
-            pc = fi.get("previousClose") if hasattr(fi, "get") else getattr(fi, "previous_close", None)
+            lp = fi["lastPrice"]
+            pc = fi["previousClose"]
             if lp is not None and np.isfinite(float(lp)) and float(lp) > 0:
                 son = float(lp)
             if pc is not None and np.isfinite(float(pc)) and float(pc) > 0:

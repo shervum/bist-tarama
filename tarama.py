@@ -3673,6 +3673,11 @@ def _pro_v5_tek_hisse_analiz(
             "_D_T3_VAL": round(float(t3_d), 2) if np.isfinite(t3_d) else None,
             "_D_E200_OK": d_e200_ok,
             "_D_E200_VAL": round(float(e200_d), 2) if np.isfinite(e200_d) else None,
+            "_RSI4_EMA": round(float(rsi_ema_4), 1) if np.isfinite(rsi_ema_4) else None,
+            "_D_RSI": round(float(d["RSI14"].iloc[-1]), 1) if np.isfinite(d["RSI14"].iloc[-1]) else None,
+            "_D_RSI_YUK": bool(len(d) >= 2 and np.isfinite(d["RSI14"].iloc[-1]) and np.isfinite(d["RSI14"].iloc[-2]) and float(d["RSI14"].iloc[-1]) > float(d["RSI14"].iloc[-2])),
+            "_DIV4_VAR": bool(div4_var),
+            "_DIV1D_VAR": bool(div1d_var),
             "_S_TREND": s_trend,
         }
         return kayit_v5, hard_veto, endeks_takildi, skor_takildi
@@ -3885,14 +3890,20 @@ def _kisa_orta_vade_yorum_uret(k: dict) -> tuple:
     else:
         kv_parca.append(f"10G RS ({rs4:+.1f}%) ile kısa vadede endeksin gerisinde.")
 
+    rsi4_ema = k.get("_RSI4_EMA")
+    r4_yon = (" ↑" if (isinstance(rsi4_ema, (int, float)) and rsi4 >= rsi4_ema) else (" ↓" if isinstance(rsi4_ema, (int, float)) else ""))
     if rsi4 > 70.0:
-        kv_parca.append(f"RSI {rsi4:.1f} aşırı alımda, kısa vadeli kâr satışı riski var.")
+        kv_parca.append(f"4S RSI {rsi4:.1f}{r4_yon} aşırı alımda, kısa vadeli kâr satışı riski var (hacim {hx:.1f}x).")
+    elif rsi4 < 32.0:
+        kv_parca.append(f"4S RSI {rsi4:.1f}{r4_yon} aşırı satım bölgesinde; tepki potansiyeli olsa da hacim ({hx:.1f}x) ve mum teyidi beklenmeli.")
     elif rsi4 >= 50.0 and mc4:
-        kv_parca.append(f"MACD pozitif ve RSI {rsi4:.1f} sağlıklı momentum bandında (hacim {hx:.1f}x).")
-    elif rsi4 < 42.0:
-        kv_parca.append(f"RSI {rsi4:.1f} zayıf bölgede; hacim teyidi ({hx:.1f}x) olmadan acele edilmemeli.")
+        kv_parca.append(f"MACD pozitif, 4S RSI {rsi4:.1f}{r4_yon} sağlıklı momentum bandında (hacim {hx:.1f}x).")
+    elif rsi4 < 45.0:
+        kv_parca.append(f"4S RSI {rsi4:.1f}{r4_yon} zayıf bölgede; hacim teyidi ({hx:.1f}x) olmadan acele edilmemeli.")
     else:
-        kv_parca.append(f"RSI {rsi4:.1f} nötr bölgede, hacim ortalamanın {hx:.1f}x katında.")
+        kv_parca.append(f"4S RSI {rsi4:.1f}{r4_yon} nötr bölgede, hacim ortalamanın {hx:.1f}x katında.")
+    if k.get("_DIV4_VAR"):
+        kv_parca.append("4S RSI pozitif uyumsuzluk mevcut.")
 
     # --- ORTA VADE (1G + 1H) YORUMU ---
     w_yesil = bool(k.get("_W_YESIL", False))
@@ -3901,6 +3912,8 @@ def _kisa_orta_vade_yorum_uret(k: dict) -> tuple:
     d_t3_val = k.get("_D_T3_VAL")
     e200_ok = bool(k.get("_D_E200_OK", False))
     e200_val = k.get("_D_E200_VAL")
+    d_rsi = k.get("_D_RSI")
+    d_rsi_yuk = bool(k.get("_D_RSI_YUK", False))
     std_al = bool(k.get("_STD_AL", False))
     f_now = float(k.get("FIYAT", 0.0))
     e34_pct = float(k.get("E34_UZAK_PCT", 0.0))
@@ -3942,6 +3955,21 @@ def _kisa_orta_vade_yorum_uret(k: dict) -> tuple:
             )
         else:
             ov_parca.append(f"1G EMA34 ({e34_val:.2f}) altında ({e34_pct:.1f}%); orta vade teyit için bu seviye üstü günlük kapanış beklenmeli.")
+
+    if isinstance(d_rsi, (int, float)):
+        dr_ok = " ↑" if d_rsi_yuk else " ↓"
+        if d_rsi > 70.0:
+            ov_parca.append(f"1G RSI {d_rsi:.1f}{dr_ok} aşırı alım bölgesinde (düzeltme riski).")
+        elif d_rsi >= 52.0:
+            ov_parca.append(f"1G RSI {d_rsi:.1f}{dr_ok} güçlü alıcı bölgesinde.")
+        elif d_rsi < 32.0:
+            ov_parca.append(f"1G RSI {d_rsi:.1f}{dr_ok} aşırı satım bölgesinde (tepki adayı, teyit gerekli).")
+        elif d_rsi < 45.0:
+            ov_parca.append(f"1G RSI {d_rsi:.1f}{dr_ok} satıcı baskılı zayıf bölgede.")
+        else:
+            ov_parca.append(f"1G RSI {d_rsi:.1f}{dr_ok} nötr/denge bölgesinde.")
+    if k.get("_DIV1D_VAR"):
+        ov_parca.append("1G RSI pozitif uyumsuzluk mevcut.")
 
     ek_not = []
     if std_al:

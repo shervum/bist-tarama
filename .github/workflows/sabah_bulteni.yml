@@ -1,0 +1,29 @@
+name: FATHERPRO Sabah Piyasa Bülteni (09:30)
+
+on:
+  # Hafta ici her sabah tam 09:30 TRT'de cron-job.org tarafindan workflow_dispatch ile tetiklenir (30 9 * * 1-5).
+  workflow_dispatch:
+
+jobs:
+  bulten:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Kütüphaneleri yükle
+        run: pip install -r requirements.txt
+
+      - name: Sabah Bültenini Telegram'a Gönder
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python sabah_bulteni.py

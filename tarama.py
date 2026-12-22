@@ -79,6 +79,8 @@ MIN_GUNLUK_ORT_HACIM_TL = 5_000_000  # Tum taramalar icin ortak likidite tabani 
 TOP5_MIN_SKOR = 65               # FATHERPRO ILK10 'ALIM HAZIR' kalite baraji (65 alti IZLEME bandina duser)
 ILK10_MIN_SKOR = 55              # FATHERPRO ILK10 genel listeleme baraji (55-64 arasi IZLEME)
 ILK10_MAX_ADET = 10              # FATHERPRO ILK10 maksimum hisse sayisi
+ILK10_MIN_MEDYAN_CIRO_M = 15.0   # FATHERPRO ILK10 sig tahta kilidi: 20G medyan gunluk ciro >= 15M TL
+ILK10_MAX_GUNLUK_PRIM = 5.5      # FATHERPRO ILK10 gunluk kovalama kilidi: > +%5.5 gunluk prim veto edilir
 KARMA_MIN_4H_HACIM_TL = 3_000_000  # Karma Tarama icin min 4 saatlik hacim (3M TL)
 PB_MAKS_EMA21_UZAK_YUZDE = 3.0
 SQZ_MIN_HACIM_ORANI = 1.30
@@ -3050,17 +3052,24 @@ def akilli_top5_sec(
         if not all(np.isfinite(v) for v in [c4, pc4, op4, e34_4, pe34_4, t3_4, pt3_4, p2t3_4, rsi_4]) or c4 <= 0:
             continue
 
-        # --- VETO 1: LİKİDİTE (SIĞ TAHTA KİLİDİ) ---
+        # --- VETO 1: LİKİDİTE (SIĞ TAHTA KİLİDİ · 20G MEDYAN CİRO >= 15M TL) ---
         # Erken veto edilse bile asagida tam 3 sutunlu PRO v5 skoru + kirilimi hesaplanip gosterilir
         erken_veto = None  # (veto_sayac_anahtari, sebep)
         d_ciro_m = 0.0
+        d_medyan_ciro_m = 0.0
         if "Volume" in df_d.columns and not df_d.empty:
             v_d_son = float(df_d["Volume"].iloc[-1])
             c_d_son = float(df_d["Close"].iloc[-1])
             if np.isfinite(v_d_son) and np.isfinite(c_d_son):
                 d_ciro_m = (c_d_son * v_d_son) / 1_000_000.0
+            dilim_20 = df_d.iloc[-20:] if (kapanis_modu or len(df_d) < 21) else df_d.iloc[-21:-1]
+            ciro_ser = (dilim_20["Close"] * dilim_20["Volume"]).replace([np.inf, -np.inf], np.nan).dropna() / 1_000_000.0
+            if not ciro_ser.empty:
+                d_medyan_ciro_m = float(ciro_ser.median())
         likidite_ref_m = max(htl_eff, d_ciro_m / 2.0) if kapanis_modu else htl_eff
-        if likidite_ref_m < 5.0:
+        if d_medyan_ciro_m < ILK10_MIN_MEDYAN_CIRO_M:
+            erken_veto = ("likidite", f"💧 Sığ Tahta (20G Medyan {d_medyan_ciro_m:.1f}M ₺ < {ILK10_MIN_MEDYAN_CIRO_M:g}M)")
+        elif likidite_ref_m < 5.0:
             erken_veto = ("likidite", f"💧 Likidite ({likidite_ref_m:.1f}M ₺ < 5M)")
 
         tarama_fiyati = round(float(it["FIYAT"]), 2)
@@ -3069,10 +3078,12 @@ def akilli_top5_sec(
         saat_15m = f15["saat"] if f15 else ""
         gunluk_pct = f15["gunluk_pct"] if f15 else None
 
-        # --- VETO 2B: TAVAN KİLİDİ KORUMASI (≥ +%9.0) & SERT SATIŞ / TABAN KORUMASI (≤ -%5.0) ---
+        # --- VETO 2B: TAVAN / GÜNLÜK AŞIRI PRİM (> +%5.5) & SERT SATIŞ (≤ -%5.0) KORUMASI ---
         if erken_veto is None and isinstance(gunluk_pct, (int, float)) and np.isfinite(gunluk_pct):
             if gunluk_pct >= 9.0:
                 erken_veto = ("tavan", f"🔒 Tavan Kilidi (+%{gunluk_pct:.1f})")
+            elif gunluk_pct > ILK10_MAX_GUNLUK_PRIM:
+                erken_veto = ("tavan", f"🔥 Günlük Aşırı Prim (+%{gunluk_pct:.1f} > +%{ILK10_MAX_GUNLUK_PRIM:g})")
             elif gunluk_pct <= -5.0:
                 erken_veto = ("tavan", f"🔻 Sert Satış ({gunluk_pct:+.1f}%)")
 

@@ -3875,13 +3875,13 @@ def _kisa_orta_vade_yorum_uret(k: dict) -> tuple:
 
     kv_parca = []
     if st4 and t3_4 and e4_ust:
-        kv_parca.append("4S görünüm güçlü pozitif: Supertrend ve T3 AL'da, fiyat 4S EMA34 üstünde.")
+        kv_parca.append(f"4S görünüm güçlü pozitif: Supertrend ve T3 ({t3_val:.2f}) AL'da, fiyat 4S EMA34 ({e4_val:.2f}) üstünde.")
     elif (st4 or t3_4) and e4_ust:
-        kv_parca.append(f"4S görünüm toparlanıyor: Fiyat EMA34 ({e4_val:.2f}) üstünde, {'Supertrend' if st4 else 'T3'} AL tarafında.")
+        kv_parca.append(f"4S görünüm toparlanıyor: Fiyat 4S EMA34 ({e4_val:.2f}) üstünde, {'Supertrend' if st4 else '4S T3'} AL tarafında.")
     elif st4 or t3_4:
         kv_parca.append(f"4S görünüm kararsız/dönüş aşamasında: Kısa vadede 4S EMA34 ({e4_val:.2f}) üstü kalıcılık aranmalı.")
     else:
-        kv_parca.append(f"4S görünüm satıcılı/baskılı: Supertrend ve T3 SAT'ta; kısa vade dönüş için 4S T3 ({t3_val:.2f}) üstü kapanış beklenmeli.")
+        kv_parca.append(f"4S görünüm satıcılı/baskılı: Supertrend ve T3 SAT'ta; kısa vade ilk dönüş için 4S T3 ({t3_val:.2f}), teyit için 4S EMA34 ({e4_val:.2f}) üstü kapanış beklenmeli.")
 
     if rs4 >= 3.0:
         kv_parca.append(f"10G RS ({rs4:+.1f}%) ile kısa vadede endeksten güçlü ayrışıyor.")

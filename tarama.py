@@ -3447,6 +3447,8 @@ def _pro_v5_tek_hisse_analiz(
             adx_durum = f"{adx_d:.0f} ↑ Başlıyor"
         elif adx_ok and adx_d >= 20.0 and pdi_d > mdi_d:
             adx_durum = f"{adx_d:.0f} ↓ Yatay"
+        elif adx_ok and adx_d >= 20.0 and mdi_d > pdi_d:
+            adx_durum = f"{adx_d:.0f} Satış Baskılı"
         else:
             adx_durum = f"{adx_d:.0f} Zayıf" if np.isfinite(adx_d) else "—"
 
@@ -3607,6 +3609,10 @@ def _pro_v5_tek_hisse_analiz(
             alim_ust = round(max(alim_alt, fiyat_canli), 2)
         if d_e34_uzak_pct < -0.5:
             giris_durum = "🔴 EMA34 Altı (Teyit Bekle)"
+        elif d_e34_uzak_pct < 0.0:
+            giris_durum = "🟡 EMA34 Eşiğinde"
+        elif d_e34_uzak_pct > 6.5:
+            giris_durum = "🔴 Şişmiş (Düzeltme Bekle)"
         elif d_e34_uzak_pct <= 2.5 and d_t3_uzak_pct <= 3.0:
             giris_durum = "🟢 İdeal"
         else:
@@ -3678,6 +3684,7 @@ def _pro_v5_tek_hisse_analiz(
             "_D_RSI_YUK": bool(len(d) >= 2 and np.isfinite(d["RSI14"].iloc[-1]) and np.isfinite(d["RSI14"].iloc[-2]) and float(d["RSI14"].iloc[-1]) > float(d["RSI14"].iloc[-2])),
             "_DIV4_VAR": bool(div4_var),
             "_DIV1D_VAR": bool(div1d_var),
+            "_IS_FALLBACK_1G": bool(m.get("is_fallback_1g", False)),
             "_S_TREND": s_trend,
         }
         return kayit_v5, hard_veto, endeks_takildi, skor_takildi
@@ -3855,6 +3862,7 @@ def _fallback_1g_skor_metrik(df_d: pd.DataFrame, xu100_20b: float) -> Optional[d
             "hacim_orani": hx, "prev_hacim_orani": hx, "hacim_tl_m": htl, "prev_hacim_tl_m": htl,
             "rs_fark": rs10, "div_var": False, "div_metin": "", "sqz_son5": False, "ema_sik_son3": False,
             "son5_low": float(d["Low"].iloc[-5:].min()),
+            "is_fallback_1g": True,
         }
     except Exception:
         return None
@@ -3872,16 +3880,23 @@ def _kisa_orta_vade_yorum_uret(k: dict) -> tuple:
     hx = float(k.get("HACIM_X", 1.0))
     e4_val = float(k.get("EMA34", 0.0))
     t3_val = float(k.get("T3", 0.0))
+    f_now = float(k.get("FIYAT", 0.0))
+    is_fb = bool(k.get("_IS_FALLBACK_1G", False))
+    tf_lbl = "1G yedek" if is_fb else "4S"
 
     kv_parca = []
     if st4 and t3_4 and e4_ust:
-        kv_parca.append(f"4S görünüm güçlü pozitif: Supertrend ve T3 ({t3_val:.2f}) AL'da, fiyat 4S EMA34 ({e4_val:.2f}) üstünde.")
+        kv_parca.append(f"{tf_lbl} görünüm güçlü pozitif: Supertrend ve T3 ({t3_val:.2f}) AL'da, fiyat {tf_lbl} EMA34 ({e4_val:.2f}) üstünde.")
     elif (st4 or t3_4) and e4_ust:
-        kv_parca.append(f"4S görünüm toparlanıyor: Fiyat 4S EMA34 ({e4_val:.2f}) üstünde, {'Supertrend' if st4 else '4S T3'} AL tarafında.")
+        kv_parca.append(f"{tf_lbl} görünüm toparlanıyor: Fiyat {tf_lbl} EMA34 ({e4_val:.2f}) üstünde, {'Supertrend' if st4 else tf_lbl + ' T3'} AL tarafında.")
     elif st4 or t3_4:
-        kv_parca.append(f"4S görünüm kararsız/dönüş aşamasında: Kısa vadede 4S EMA34 ({e4_val:.2f}) üstü kalıcılık aranmalı.")
+        kv_parca.append(f"{tf_lbl} görünüm kararsız/dönüş aşamasında: Kısa vadede {tf_lbl} EMA34 ({e4_val:.2f}) üstü kalıcılık aranmalı.")
+    elif e4_ust:
+        kv_parca.append(f"{tf_lbl} EMA34 ({e4_val:.2f}) üstünde tutunsa da Supertrend ve {tf_lbl} T3 ({t3_val:.2f}) henüz SAT'ta; kısa vade teyit için T3'ün yeşile dönmesi beklenmeli.")
+    elif t3_val > 0 and f_now >= t3_val:
+        kv_parca.append(f"{tf_lbl} görünüm baskılı: Fiyat {tf_lbl} T3 ({t3_val:.2f}) üstünde olsa da T3 eğimi henüz yeşile dönmedi ve Supertrend SAT'ta; kısa vade teyit için T3'ün yeşile dönmesi ve {tf_lbl} EMA34 ({e4_val:.2f}) üstü kapanış beklenmeli.")
     else:
-        kv_parca.append(f"4S görünüm satıcılı/baskılı: Supertrend ve T3 SAT'ta; kısa vade ilk dönüş için 4S T3 ({t3_val:.2f}), teyit için 4S EMA34 ({e4_val:.2f}) üstü kapanış beklenmeli.")
+        kv_parca.append(f"{tf_lbl} görünüm satıcılı/baskılı: Supertrend ve T3 SAT'ta; kısa vade ilk dönüş için {tf_lbl} T3 ({t3_val:.2f}), teyit için {tf_lbl} EMA34 ({e4_val:.2f}) üstü kapanış beklenmeli.")
 
     if rs4 >= 3.0:
         kv_parca.append(f"10G RS ({rs4:+.1f}%) ile kısa vadede endeksten güçlü ayrışıyor.")
@@ -3893,15 +3908,21 @@ def _kisa_orta_vade_yorum_uret(k: dict) -> tuple:
     rsi4_ema = k.get("_RSI4_EMA")
     r4_yon = (" ↑" if (isinstance(rsi4_ema, (int, float)) and rsi4 >= rsi4_ema) else (" ↓" if isinstance(rsi4_ema, (int, float)) else ""))
     if rsi4 > 70.0:
-        kv_parca.append(f"4S RSI {rsi4:.1f}{r4_yon} aşırı alımda, kısa vadeli kâr satışı riski var (hacim {hx:.1f}x).")
+        kv_parca.append(f"{tf_lbl} RSI {rsi4:.1f}{r4_yon} aşırı alımda, kısa vadeli kâr satışı riski var (hacim {hx:.1f}x).")
     elif rsi4 < 32.0:
-        kv_parca.append(f"4S RSI {rsi4:.1f}{r4_yon} aşırı satım bölgesinde; tepki potansiyeli olsa da hacim ({hx:.1f}x) ve mum teyidi beklenmeli.")
+        if hx >= 1.2:
+            kv_parca.append(f"{tf_lbl} RSI {rsi4:.1f}{r4_yon} aşırı satım bölgesinde; hacim ({hx:.1f}x) artsa da dönüş mumu teyidi beklenmeli.")
+        else:
+            kv_parca.append(f"{tf_lbl} RSI {rsi4:.1f}{r4_yon} aşırı satım bölgesinde; tepki potansiyeli olsa da hacim ({hx:.1f}x) ve dönüş mumu teyidi beklenmeli.")
     elif rsi4 >= 50.0 and mc4:
-        kv_parca.append(f"MACD pozitif, 4S RSI {rsi4:.1f}{r4_yon} sağlıklı momentum bandında (hacim {hx:.1f}x).")
+        kv_parca.append(f"MACD pozitif, {tf_lbl} RSI {rsi4:.1f}{r4_yon} sağlıklı momentum bandında (hacim {hx:.1f}x).")
     elif rsi4 < 45.0:
-        kv_parca.append(f"4S RSI {rsi4:.1f}{r4_yon} zayıf bölgede; hacim teyidi ({hx:.1f}x) olmadan acele edilmemeli.")
+        if hx >= 1.2:
+            kv_parca.append(f"{tf_lbl} RSI {rsi4:.1f}{r4_yon} henüz zayıf bölgede; hacim ({hx:.1f}x) desteklese de trend dönüş teyidi beklenmeli.")
+        else:
+            kv_parca.append(f"{tf_lbl} RSI {rsi4:.1f}{r4_yon} zayıf bölgede; hacim teyidi ({hx:.1f}x) olmadan acele edilmemeli.")
     else:
-        kv_parca.append(f"4S RSI {rsi4:.1f}{r4_yon} nötr bölgede, hacim ortalamanın {hx:.1f}x katında.")
+        kv_parca.append(f"{tf_lbl} RSI {rsi4:.1f}{r4_yon} nötr bölgede, hacim ortalamanın {hx:.1f}x katında.")
     if k.get("_DIV4_VAR"):
         kv_parca.append("4S RSI pozitif uyumsuzluk mevcut.")
 
@@ -3910,12 +3931,12 @@ def _kisa_orta_vade_yorum_uret(k: dict) -> tuple:
     w_ust = bool(k.get("_W_UST", False))
     w_t3_val = k.get("_W_T3_VAL")
     d_t3_val = k.get("_D_T3_VAL")
+    d_t3_ok = bool(k.get("D_T3_OK", False))
     e200_ok = bool(k.get("_D_E200_OK", False))
     e200_val = k.get("_D_E200_VAL")
     d_rsi = k.get("_D_RSI")
     d_rsi_yuk = bool(k.get("_D_RSI_YUK", False))
     std_al = bool(k.get("_STD_AL", False))
-    f_now = float(k.get("FIYAT", 0.0))
     e34_pct = float(k.get("E34_UZAK_PCT", 0.0))
     e34_val = float(k.get("D_E34_VAL", 0.0))
     rs1 = float(k.get("RS_1G", 0.0))
@@ -3948,9 +3969,14 @@ def _kisa_orta_vade_yorum_uret(k: dict) -> tuple:
                 f"1G EMA34 ({e34_val:.2f}) altında ({e34_pct:.1f}%); günlük ilk dönüş için 1G T3 ({d_t3_val:.2f}), "
                 f"orta vade teyit için 1G EMA34 ({e34_val:.2f}) üstü günlük kapanış beklenmeli."
             )
+        elif isinstance(d_t3_val, (int, float)) and d_t3_ok:
+            ov_parca.append(
+                f"Günlük T3 ({d_t3_val:.2f}) AL'a dönmüş olsa da 1G EMA34 ({e34_val:.2f}) altında ({e34_pct:.1f}%); "
+                f"orta vade teyit için 1G EMA34 üstü günlük kapanış beklenmeli."
+            )
         elif isinstance(d_t3_val, (int, float)):
             ov_parca.append(
-                f"Günlük T3 ({d_t3_val:.2f}) üstünde toparlansa da 1G EMA34 ({e34_val:.2f}) altında ({e34_pct:.1f}%); "
+                f"Fiyat 1G T3 ({d_t3_val:.2f}) üstüne çıksa da T3 eğimi henüz yeşile dönmedi ve 1G EMA34 ({e34_val:.2f}) altında ({e34_pct:.1f}%); "
                 f"orta vade teyit için 1G EMA34 üstü günlük kapanış beklenmeli."
             )
         else:
@@ -4083,8 +4109,11 @@ def tum_bist_analiz_json_olustur(
             r_durum = "TARAMA_DISI"
 
         v_not = g_not if g_not else str(kayit.get("VETO_NOT", "")).strip()
-        if not v_not and r_durum == "TARAMA_DISI":
-            v_not = "Bugün aktif tarama sinyali üretmedi (yalnızca anlık PRO v5 röntgen analizi)."
+        if r_durum == "TARAMA_DISI":
+            if not v_not:
+                v_not = "Bugün aktif tarama sinyali üretmedi (yalnızca anlık PRO v5 röntgen analizi)."
+            elif "tarama sinyali" not in v_not.lower():
+                v_not = f"{v_not} · Bugün aktif tarama sinyali yok"
 
         sr = kayit.get("SR", {})
         sr_out = {}
@@ -4113,7 +4142,9 @@ def tum_bist_analiz_json_olustur(
             "w": str(kayit["W_DURUM"]),
             "st": str(kayit["ST_DURUM"]),
             "t3": str(kayit["T3_DURUM"]),
+            "t3v": _temiz_sayi(kayit.get("T3"), 2),
             "e4": str(kayit["EMA34_DURUM"]),
+            "e4v": _temiz_sayi(kayit.get("EMA34"), 2),
             "mc": str(kayit["MACD_DURUM"]),
             "atr": _temiz_sayi(kayit["ATR_PCT"], 1),
             "adx": str(kayit["ADX_DURUM"]),
@@ -4126,6 +4157,7 @@ def tum_bist_analiz_json_olustur(
             "hy": _temiz_sayi(kayit["HEDEF_YUZDE"], 1),
             "rr": _temiz_sayi(kayit["RR"], 1),
             "rsi": _temiz_sayi(kayit["RSI"], 1),
+            "drsi": _temiz_sayi(kayit.get("_D_RSI"), 1),
             "hx": _temiz_sayi(kayit["HACIM_X"], 1),
             "hm": _temiz_sayi(kayit["HACIM_M"], 1),
             "mc20": _temiz_sayi(kayit.get("MEDYAN_CIRO_M", 0.0), 1),
@@ -4249,13 +4281,13 @@ def build_full_html(
     # BIST 100 2 Destek / 2 Direnc HTML
     xu_sr = xu100_info.get("sr", {})
     xu_sr_html = ""
-    if xu_sr.get("d1") and xu_sr.get("r1"):
+    if xu_sr.get("d1") or xu_sr.get("r1"):
         xu_sr_html = f"""
         <div class="sr-strip">
-          <div class="sr-pill sr-sup"><span class="sr-lbl">🟢 DESTEK 1</span> {sr_etiket_fmt(xu_sr['d1'], True)}</div>
-          <div class="sr-pill sr-sup"><span class="sr-lbl">🟢 DESTEK 2</span> {sr_etiket_fmt(xu_sr['d2'], True)}</div>
-          <div class="sr-pill sr-res"><span class="sr-lbl">🔴 DİRENÇ 1</span> {sr_etiket_fmt(xu_sr['r1'], True)}</div>
-          <div class="sr-pill sr-res"><span class="sr-lbl">🔴 DİRENÇ 2</span> {sr_etiket_fmt(xu_sr['r2'], True)}</div>
+          <div class="sr-pill sr-sup"><span class="sr-lbl">🟢 DESTEK 1</span> {sr_etiket_fmt(xu_sr.get('d1'), True)}</div>
+          <div class="sr-pill sr-sup"><span class="sr-lbl">🟢 DESTEK 2</span> {sr_etiket_fmt(xu_sr.get('d2'), True)}</div>
+          <div class="sr-pill sr-res"><span class="sr-lbl">🔴 DİRENÇ 1</span> {sr_etiket_fmt(xu_sr.get('r1'), True)}</div>
+          <div class="sr-pill sr-res"><span class="sr-lbl">🔴 DİRENÇ 2</span> {sr_etiket_fmt(xu_sr.get('r2'), True)}</div>
         </div>"""
 
     # BIST Piyasa Genisligi (Market Breadth) & Sicak Sektorler HTML
@@ -4350,16 +4382,18 @@ def build_full_html(
             e34_pct = float(it.get("E34_UZAK_PCT", 0.0))
             e34_clr = "#34d399" if 0.0 <= e34_pct <= 2.5 else ("#fbbf24" if e34_pct <= 4.0 else "#fb7185")
             rsi_txt = f"{it['RSI']:.1f}" if isinstance(it.get("RSI"), (int, float)) else "—"
+            drsi_v = it.get("_D_RSI")
+            rsi_cift_txt = f"{rsi_txt} / {drsi_v:.1f}" if isinstance(drsi_v, (int, float)) else rsi_txt
             akum_ek = " · Aküm✓" if it.get("AKUM_OK") else ""
             sr_i = it.get("SR", {})
             sr_strip_h = ""
-            if sr_i.get("d1") and sr_i.get("r1"):
+            if sr_i.get("d1") or sr_i.get("r1"):
                 sr_strip_h = f"""
                 <div class="sr-strip t5-sr" style="margin-top:8px;margin-bottom:8px;">
-                  <div class="sr-pill sr-sup"><span class="sr-lbl">🟢 D1</span> {sr_etiket_fmt(sr_i['d1'])}</div>
-                  <div class="sr-pill sr-sup"><span class="sr-lbl">🟢 D2</span> {sr_etiket_fmt(sr_i['d2'])}</div>
-                  <div class="sr-pill sr-res"><span class="sr-lbl">🔴 R1</span> {sr_etiket_fmt(sr_i['r1'])}</div>
-                  <div class="sr-pill sr-res"><span class="sr-lbl">🔴 R2</span> {sr_etiket_fmt(sr_i['r2'])}</div>
+                  <div class="sr-pill sr-sup"><span class="sr-lbl">🟢 D1</span> {sr_etiket_fmt(sr_i.get('d1'))}</div>
+                  <div class="sr-pill sr-sup"><span class="sr-lbl">🟢 D2</span> {sr_etiket_fmt(sr_i.get('d2'))}</div>
+                  <div class="sr-pill sr-res"><span class="sr-lbl">🔴 R1</span> {sr_etiket_fmt(sr_i.get('r1'))}</div>
+                  <div class="sr-pill sr-res"><span class="sr-lbl">🔴 R2</span> {sr_etiket_fmt(sr_i.get('r2'))}</div>
                 </div>"""
             uy_list = list(it.get("UYARILAR", []))
             v_not = str(it.get("VETO_NOT", "")).strip()
@@ -4388,12 +4422,12 @@ def build_full_html(
                   <div><span>🗓️ Haftalık:</span> <b>{it['W_DURUM']}</b></div>
                   <div><span>📅 1G EMA34 (≤%6.5):</span> <b>{it['D_E34_VAL']:.2f}</b> · {it['D_E34_DURUM']} {it['D_E200_TAG']}</div>
                   <div><span>🛡️ Supertrend (10,3):</span> <b>{it['ST_DURUM']}</b></div>
-                  <div><span>⏱️ 4S T3 / EMA34:</span> <b>{it['T3_DURUM']}</b> · {it['EMA34_DURUM']}</div>
+                  <div><span>⏱️ 4S T3 / EMA34:</span> <b>{it['T3']:.2f} {it['T3_DURUM']}</b> · {it['EMA34']:.2f} {it['EMA34_DURUM']}</div>
                   <div><span>⚡ MACD (4S+1G):</span> <b>{it['MACD_DURUM']}</b></div>
                   <div><span>📐 ATR &amp; ADX:</span> <b>%{it['ATR_PCT']:.1f}</b> · ADX {it['ADX_DURUM']}</div>
                   <div><span>🎯 İdeal Alım Bölgesi:</span> <b>{it['ALIM_ALT']:.2f} – {it['ALIM_UST']:.2f} ₺</b> ({it['GIRIS_DURUM']})</div>
-                  <div><span>🛡️ Stop / Hedef:</span> <b>{it['STOP_FIYAT']:.2f}</b> ({it['STOP_YUZDE']:.1f}%) → <b>{it['HEDEF_FIYAT']:.2f}</b> (+{it['HEDEF_YUZDE']:.1f}% · {it['RR']}R)</div>
-                  <div><span>📊 RSI / Hacim / RS:</span> <b>{rsi_txt}</b> · {it['HACIM_X']:.1f}x ({it['HACIM_M']:.1f}M ₺{akum_ek}) · RS {it['RS_FARK']:+.1f}%</div>
+                  <div><span>🛡️ Stop / Hedef:</span> <b>{it['STOP_FIYAT']:.2f}</b> ({it['STOP_YUZDE']:.1f}%) → <b>{it['HEDEF_FIYAT']:.2f}</b> ({it['HEDEF_YUZDE']:+.1f}% · {it['RR']}R)</div>
+                  <div><span>📊 RSI (4S/1G) / Hacim / RS:</span> <b>{rsi_cift_txt}</b> · {it['HACIM_X']:.1f}x ({it['HACIM_M']:.1f}M ₺{akum_ek}) · RS {it['RS_FARK']:+.1f}%</div>
                 </div>
                 <div class="sub" style="margin:6px 0 2px;color:#94a3b8;">📊 {html.escape(str(it.get('SKOR_KIRILIM','')), quote=True)} · <span style="color:#71717a;">RS 1A:{it.get('RS_1G',0):+.1f}% / 10G:{it.get('RS_4S',0):+.1f}%</span></div>
                 {sr_strip_h}
@@ -5403,6 +5437,13 @@ def build_full_html(
         .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }}
 
+    function normSym(s) {{
+      return String(s || '').trim()
+        .replace(/[İiı]/g, 'I').replace(/[Şş]/g, 'S').replace(/[Ğğ]/g, 'G')
+        .replace(/[Üü]/g, 'U').replace(/[Öö]/g, 'O').replace(/[Çç]/g, 'C')
+        .toUpperCase();
+    }}
+
     function ensureAnalizData() {{
       if (RG_DATA) return Promise.resolve(RG_DATA);
       if (RG_PROMISE) return RG_PROMISE;
@@ -5437,7 +5478,7 @@ def build_full_html(
         ensureAnalizData().then(function() {{ renderSearchDrop(document.getElementById('hs-inp').value); }});
         return;
       }}
-      var q = String(rawQ || '').trim().toUpperCase().replace(/İ/g, 'I').replace(/Ş/g, 'S').replace(/Ğ/g, 'G').replace(/Ü/g, 'U').replace(/Ö/g, 'O').replace(/Ç/g, 'C');
+      var q = normSym(rawQ);
       var items = RG_DATA.items;
       if (!q) {{
         var ilk10Syms = Object.keys(items).filter(function(k) {{
@@ -5509,7 +5550,7 @@ def build_full_html(
         ensureAnalizData().then(function() {{ openRontgen(sym); }});
         return;
       }}
-      var it = RG_DATA.items[String(sym || '').toUpperCase()];
+      var it = RG_DATA.items[normSym(sym)];
       if (!it) {{
         md.innerHTML = '<div style="padding:24px;text-align:center;color:#fb7185;">⚠️ ' + escH(sym) + ' için analiz verisi bulunamadı.</div>';
         ov.classList.add('open');
@@ -5555,6 +5596,12 @@ def build_full_html(
       var uyHtml = (it.uy && it.uy.length) ? '<div class="t5-warn">⚠️ <b>Dikkat:</b> ' + escH(it.uy.join(' · ')) + '</div>' : '';
       var akumTxt = it.ak ? ' · Aküm✓' : '';
       var medTxt = it.mc20 != null ? (' · 20G Med: ' + Number(it.mc20).toFixed(1) + 'M ₺') : '';
+      var rsiTxt = (it.rsi != null ? Number(it.rsi).toFixed(1) : '—') + (it.drsi != null ? (' / ' + Number(it.drsi).toFixed(1)) : '');
+      var t3Full = (it.t3v != null ? (Number(it.t3v).toFixed(2) + ' ') : '') + escH(it.t3);
+      var e4Full = (it.e4v != null ? (Number(it.e4v).toFixed(2) + ' ') : '') + escH(it.e4);
+      var hyTxt = it.hy != null ? ((it.hy >= 0 ? '+' : '') + Number(it.hy).toFixed(1) + '%') : '—';
+      var rs1Txt = it.rs1 != null ? ((it.rs1 >= 0 ? '+' : '') + Number(it.rs1).toFixed(1) + '%') : '—';
+      var rs4Txt = it.rs4 != null ? ((it.rs4 >= 0 ? '+' : '') + Number(it.rs4).toFixed(1) + '%') : '—';
 
       md.innerHTML = ''
         + '<div class="rg-hdr">'
@@ -5586,14 +5633,14 @@ def build_full_html(
         + '  <div><span>🗓️ Haftalık:</span> <b>' + escH(it.w) + '</b></div>'
         + '  <div><span>📅 1G EMA34 (≤%6.5):</span> <b>' + (it.e34v != null ? Number(it.e34v).toFixed(2) : '—') + '</b> · ' + escH(it.e34d) + ' ' + escH(it.e200) + '</div>'
         + '  <div><span>🛡️ Supertrend (10,3):</span> <b>' + escH(it.st) + '</b></div>'
-        + '  <div><span>⏱️ 4S T3 / EMA34:</span> <b>' + escH(it.t3) + '</b> · ' + escH(it.e4) + '</div>'
+        + '  <div><span>⏱️ 4S T3 / EMA34:</span> <b>' + t3Full + '</b> · ' + e4Full + '</div>'
         + '  <div><span>⚡ MACD (4S+1G):</span> <b>' + escH(it.mc) + '</b></div>'
         + '  <div><span>📐 ATR &amp; ADX:</span> <b>%' + (it.atr != null ? Number(it.atr).toFixed(1) : '—') + '</b> · ADX ' + escH(it.adx) + '</div>'
         + '  <div><span>🎯 İdeal Alım Bölgesi:</span> <b>' + (it.aa != null ? Number(it.aa).toFixed(2) + ' – ' + Number(it.au).toFixed(2) + ' ₺' : '—') + '</b> (' + escH(it.gd) + ')</div>'
-        + '  <div><span>🛡️ Stop / Hedef:</span> <b>' + (it.sp != null ? Number(it.sp).toFixed(2) : '—') + '</b> (' + (it.sy != null ? Number(it.sy).toFixed(1) + '%' : '') + ') → <b>' + (it.hp != null ? Number(it.hp).toFixed(2) : '—') + '</b> (+' + (it.hy != null ? Number(it.hy).toFixed(1) : '0') + '% · ' + (it.rr != null ? it.rr : '0') + 'R)</div>'
-        + '  <div><span>📊 RSI / Hacim / RS:</span> <b>' + (it.rsi != null ? Number(it.rsi).toFixed(1) : '—') + '</b> · ' + (it.hx != null ? Number(it.hx).toFixed(1) : '0') + 'x (' + (it.hm != null ? Number(it.hm).toFixed(1) : '0') + 'M ₺' + akumTxt + medTxt + ') · RS ' + (it.rs != null ? ((it.rs >= 0 ? '+' : '') + Number(it.rs).toFixed(1) + '%') : '—') + '</div>'
+        + '  <div><span>🛡️ Stop / Hedef:</span> <b>' + (it.sp != null ? Number(it.sp).toFixed(2) : '—') + '</b> (' + (it.sy != null ? Number(it.sy).toFixed(1) + '%' : '') + ') → <b>' + (it.hp != null ? Number(it.hp).toFixed(2) : '—') + '</b> (' + hyTxt + ' · ' + (it.rr != null ? it.rr : '0') + 'R)</div>'
+        + '  <div><span>📊 RSI (4S/1G) / Hacim / RS:</span> <b>' + rsiTxt + '</b> · ' + (it.hx != null ? Number(it.hx).toFixed(1) : '0') + 'x (' + (it.hm != null ? Number(it.hm).toFixed(1) : '0') + 'M ₺' + akumTxt + medTxt + ') · RS ' + (it.rs != null ? ((it.rs >= 0 ? '+' : '') + Number(it.rs).toFixed(1) + '%') : '—') + '</div>'
         + '</div>'
-        + '<div class="sub" style="margin:6px 0 2px;color:#94a3b8;">📊 ' + escH(it.sk) + ' · <span style="color:#71717a;">RS 1A:' + (it.rs1 >= 0 ? '+' : '') + it.rs1 + '% / 10G:' + (it.rs4 >= 0 ? '+' : '') + it.rs4 + '%</span></div>'
+        + '<div class="sub" style="margin:6px 0 2px;color:#94a3b8;">📊 ' + escH(it.sk) + ' · <span style="color:#71717a;">RS 1A:' + rs1Txt + ' / 10G:' + rs4Txt + '</span></div>'
         + srHtml + rrBar + artHtml + uyHtml
         + '<div class="rg-foot"><span>🕒 Veri: ' + escH(RG_DATA.updated_at) + ' · BIST100: ' + escH(RG_DATA.bist100_rejim) + ' (' + RG_DATA.bist100_skor + '/100)</span><span>ESC ile kapat · Yeni hisse için Ctrl+K</span></div>';
 
@@ -5630,7 +5677,7 @@ def build_full_html(
           if (RG_SEL_IDX >= 0 && RG_CUR_LIST[RG_SEL_IDX]) {{
             openRontgen(RG_CUR_LIST[RG_SEL_IDX].s);
           }} else if (inp.value.trim()) {{
-            openRontgen(inp.value.trim().toUpperCase());
+            openRontgen(normSym(inp.value));
           }}
         }}
       }});

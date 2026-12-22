@@ -467,14 +467,18 @@ def eksik_gunu_tamamla(
             son_idx = out.index[-1]
 
             if son_idx.date() == hedef_tarih and tv_guncelle_izin:
-                if tv_o and np.isfinite(tv_o) and tv_o > 0 and (not np.isfinite(out.at[son_idx, "Open"]) or out.at[son_idx, "Open"] <= 0):
+                if tv_o and np.isfinite(tv_o) and tv_o > 0:
                     out.at[son_idx, "Open"] = float(tv_o)
                 out.at[son_idx, "Close"] = tv_c
                 hi_aday = [float(out.at[son_idx, "High"]), tv_c]
+                if tv_o and np.isfinite(tv_o) and tv_o > 0:
+                    hi_aday.append(float(tv_o))
                 if tv_h and np.isfinite(tv_h) and tv_h > 0:
                     hi_aday.append(float(tv_h))
                 out.at[son_idx, "High"] = max(hi_aday)
                 lo_aday = [float(out.at[son_idx, "Low"]), tv_c]
+                if tv_o and np.isfinite(tv_o) and tv_o > 0:
+                    lo_aday.append(float(tv_o))
                 if tv_l and np.isfinite(tv_l) and tv_l > 0:
                     lo_aday.append(float(tv_l))
                 out.at[son_idx, "Low"] = min(lo_aday)

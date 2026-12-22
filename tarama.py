@@ -3755,7 +3755,8 @@ def build_full_html(
     e34_clr = "#34d399" if b_e34_pct >= 55 else ("#fbbf24" if b_e34_pct >= 30 else "#fb7185")
     st_clr = "#34d399" if b_st_pct >= 55 else ("#fbbf24" if b_st_pct >= 30 else "#fb7185")
 
-    breadth_html = ""
+    breadth_inline_html = ""
+    sektor_bolum_html = ""
     if b_top > 0:
         sektor_chip_list = []
         for ad, cnt in sicak_sektorler:
@@ -3766,17 +3767,15 @@ def build_full_html(
                 rs_ek = f' <span class="{rs_cls}" style="font-size:10.5px;margin-left:3px;">{rs_v:+.1f}%</span>'
             sektor_chip_list.append(f'<span class="sec-pill">{html.escape(str(ad), quote=True)} <b>{cnt}</b>{rs_ek}</span>')
         sektor_chips = "".join(sektor_chip_list)
-        sektor_bolum = f'<div class="mkt-sec-row"><span class="mkt-blbl">🔥 Sıcak Sektörler:</span> {sektor_chips}</div>' if sektor_chips else ""
-        breadth_html = f"""
-        <div class="mkt-breadth">
-          <div class="mkt-b-row">
-            <span class="mkt-blbl">📊 BIST Nabzı ({b_top} Hisse):</span>
-            <span class="b-chip"><b class="dist-pos">{b_yuk} ▲</b> / <b class="dist-neg">{b_dus} ▼</b></span>
-            <span class="b-chip">EMA34 Üstü: <b class="mono" style="color:{e34_clr};">%{b_e34_pct}</b></span>
-            <span class="b-chip">Supertrend AL: <b class="mono" style="color:{st_clr};">%{b_st_pct}</b></span>
-          </div>
-          {sektor_bolum}
-        </div>"""
+        if sektor_chips:
+            sektor_bolum_html = f'<div class="mkt-breadth"><div class="mkt-sec-row"><span class="mkt-blbl">🔥 Sıcak Sektörler:</span> {sektor_chips}</div></div>'
+        breadth_inline_html = (
+            f'<div class="mkt-mini-stats" title="BIST Nabzı ({b_top} Hisse)">'
+            f'<span class="m-chip"><b class="dist-pos">{b_yuk}▲</b><span style="opacity:.4;margin:0 2px;">/</span><b class="dist-neg">{b_dus}▼</b></span>'
+            f'<span class="m-chip">EMA34 <b class="mono" style="color:{e34_clr};">%{b_e34_pct}</b></span>'
+            f'<span class="m-chip">ST <b class="mono" style="color:{st_clr};">%{b_st_pct}</b></span>'
+            f'</div>'
+        )
 
     # Yeni Girenler & Taramadan Dusenler bandi
     delta_html = ""
@@ -4270,15 +4269,16 @@ def build_full_html(
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {{
-      --bg: #040406;
-      --surface: #0a0a0d;
-      --surface-2: #111116;
-      --surface-3: #17171e;
+      --bg: #05070c;
+      --surface: rgba(12, 15, 22, 0.92);
+      --surface-solid: #0c0f16;
+      --surface-2: #121722;
+      --surface-3: #181f2e;
       --border: rgba(255, 255, 255, 0.075);
       --border-hi: rgba(255, 255, 255, 0.16);
-      --text: #fafafa;
-      --text-2: #a1a1aa;
-      --muted: #6e6e7a;
+      --text: #f8fafc;
+      --text-2: #94a3b8;
+      --muted: #64748b;
       --green: #10b981;
       --red: #f43f5e;
       --gold: #f59e0b;
@@ -4288,129 +4288,145 @@ def build_full_html(
     html {{ scroll-behavior: smooth; }}
     body {{
       margin: 0; padding: 0;
-      background: radial-gradient(1200px 500px at 50% -120px, rgba(255,255,255,0.035), transparent 70%), var(--bg);
+      background:
+        radial-gradient(900px 420px at 14% -8%, rgba(34, 211, 238, 0.085), transparent 62%),
+        radial-gradient(850px 420px at 88% -6%, rgba(99, 102, 241, 0.08), transparent 60%),
+        var(--bg);
+      background-attachment: fixed;
       color: var(--text);
       font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       line-height: 1.48;
       -webkit-font-smoothing: antialiased;
     }}
-    ::-webkit-scrollbar {{ width: 8px; height: 8px; }}
-    ::-webkit-scrollbar-track {{ background: #07070a; }}
-    ::-webkit-scrollbar-thumb {{ background: #22222c; border-radius: 99px; }}
-    ::-webkit-scrollbar-thumb:hover {{ background: #343444; }}
+    ::-webkit-scrollbar {{ width: 7px; height: 7px; }}
+    ::-webkit-scrollbar-track {{ background: #06080f; }}
+    ::-webkit-scrollbar-thumb {{ background: #1e2638; border-radius: 99px; }}
+    ::-webkit-scrollbar-thumb:hover {{ background: #334155; }}
     .mono {{ font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-variant-numeric: tabular-nums; }}
     .topbar {{
       position: sticky; top: 0; z-index: 50;
-      background: rgba(5, 5, 8, 0.84);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
-      border-bottom: 1px solid var(--border);
-      padding: 12px 18px;
+      background: rgba(6, 9, 15, 0.80);
+      backdrop-filter: blur(22px) saturate(140%);
+      -webkit-backdrop-filter: blur(22px) saturate(140%);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      padding: 10px 18px;
     }}
     .topbar-in {{
-      max-width: 1340px; margin: 0 auto;
+      max-width: 1360px; margin: 0 auto;
       display: flex; justify-content: space-between; align-items: center;
       flex-wrap: wrap; gap: 10px;
     }}
-    .brand {{ font-size: 16px; font-weight: 800; letter-spacing: -0.02em; color: #ffffff; display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }}
-    .nav {{ display: flex; flex-wrap: wrap; gap: 6px; }}
-    .nav a {{
-      color: #d4d4d8; text-decoration: none; font-size: 12px; font-weight: 600;
-      background: var(--surface-2); border: 1px solid var(--border); padding: 6px 12px; border-radius: 999px;
-      transition: all .15s ease;
+    .brand {{ font-size: 15px; font-weight: 800; letter-spacing: -0.02em; color: #ffffff; display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }}
+    .brand-txt {{
+      background: linear-gradient(90deg, #ffffff 0%, #bae6fd 55%, #22d3ee 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+      letter-spacing: -0.025em;
     }}
-    .nav a.nav-ai {{ border-color: rgba(34,211,238,.42); color: #22d3ee; background: rgba(34,211,238,.07); }}
-    .nav a.nav-gold {{ border-color: rgba(245,158,11,.42); color: #fbbf24; background: rgba(245,158,11,.07); }}
-    .nav a.nav-orange {{ border-color: rgba(249,115,22,.42); color: #fb923c; background: rgba(249,115,22,.07); }}
-    .nav a.nav-blue {{ border-color: rgba(56,189,248,.42); color: #38bdf8; background: rgba(56,189,248,.07); }}
-    .nav a.nav-green {{ border-color: rgba(16,185,129,.42); color: #34d399; background: rgba(16,185,129,.07); }}
-    .nav a.nav-purple {{ border-color: rgba(168,85,247,.42); color: #c084fc; background: rgba(168,85,247,.07); }}
-    .nav a.nav-lime {{ border-color: rgba(132,204,22,.45); color: #a3e635; background: rgba(132,204,22,.08); }}
-    .nav a.nav-excel {{ border-color: rgba(16,185,129,.42); color: #34d399; background: rgba(16,185,129,.08); }}
-    .nav a:hover {{ background: #fafafa; color: #050507; border-color: #fafafa; }}
-    .nav a.nav-ai:hover {{ background: #22d3ee; color: #050507; border-color: #22d3ee; }}
-    .nav a.nav-gold:hover {{ background: #f59e0b; color: #050507; border-color: #f59e0b; }}
-    .nav a.nav-orange:hover {{ background: #f97316; color: #050507; border-color: #f97316; }}
-    .nav a.nav-blue:hover {{ background: #38bdf8; color: #050507; border-color: #38bdf8; }}
+    .nav {{ display: flex; flex-wrap: wrap; gap: 5px; }}
+    .nav a {{
+      color: #cbd5e1; text-decoration: none; font-size: 11.5px; font-weight: 600;
+      background: rgba(18, 23, 34, 0.85); border: 1px solid var(--border); padding: 5px 11px; border-radius: 999px;
+      transition: transform .14s ease, background .14s ease, border-color .14s ease, color .14s ease;
+    }}
+    .nav a.nav-ai {{ border-color: rgba(34,211,238,.45); color: #67e8f9; background: rgba(34,211,238,.09); box-shadow: 0 0 18px rgba(34,211,238,.10); }}
+    .nav a.nav-gold {{ border-color: rgba(245,158,11,.42); color: #fbbf24; background: rgba(245,158,11,.08); }}
+    .nav a.nav-orange {{ border-color: rgba(249,115,22,.38); color: #fdba74; background: rgba(249,115,22,.07); }}
+    .nav a.nav-blue {{ border-color: rgba(56,189,248,.38); color: #7dd3fc; background: rgba(56,189,248,.07); }}
+    .nav a.nav-green {{ border-color: rgba(16,185,129,.38); color: #6ee7b7; background: rgba(16,185,129,.07); }}
+    .nav a.nav-purple {{ border-color: rgba(168,85,247,.38); color: #d8b4fe; background: rgba(168,85,247,.07); }}
+    .nav a.nav-lime {{ border-color: rgba(132,204,22,.40); color: #bef264; background: rgba(132,204,22,.08); }}
+    .nav a.nav-excel {{ border-color: rgba(16,185,129,.42); color: #34d399; background: rgba(16,185,129,.10); }}
+    .nav a:hover {{ transform: translateY(-1px); background: #f8fafc; color: #05070c; border-color: #f8fafc; }}
+    .nav a.nav-ai:hover {{ background: #22d3ee; color: #05070c; border-color: #22d3ee; }}
+    .nav a.nav-gold:hover {{ background: #f59e0b; color: #05070c; border-color: #f59e0b; }}
+    .nav a.nav-orange:hover {{ background: #f97316; color: #05070c; border-color: #f97316; }}
+    .nav a.nav-blue:hover {{ background: #38bdf8; color: #05070c; border-color: #38bdf8; }}
     .nav a.nav-green:hover {{ background: #10b981; color: #041d12; border-color: #10b981; }}
-    .nav a.nav-purple:hover {{ background: #a855f7; color: #050507; border-color: #a855f7; }}
+    .nav a.nav-purple:hover {{ background: #a855f7; color: #05070c; border-color: #a855f7; }}
     .nav a.nav-lime:hover {{ background: #84cc16; color: #0b1402; border-color: #84cc16; }}
     .nav a.nav-excel:hover {{ background: #10b981; color: #041d12; border-color: #10b981; }}
-    .live-pill {{ font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; letter-spacing: 0.03em; }}
+    .live-pill {{ font-size: 10px; font-weight: 700; padding: 3px 9px; border-radius: 999px; letter-spacing: 0.04em; }}
     .live-on {{ background: rgba(16,185,129,.14); color: #34d399; border: 1px solid rgba(16,185,129,.35); }}
     .live-close {{ background: rgba(245,158,11,.15); color: #fbbf24; border: 1px solid rgba(245,158,11,.4); }}
-    .live-off {{ background: rgba(255,255,255,.05); color: #a1a1aa; border: 1px solid var(--border); }}
-    .xu-pill {{ font-family: "JetBrains Mono", monospace; font-size: 11.5px; font-weight: 700; padding: 4px 11px; border-radius: 999px; font-variant-numeric: tabular-nums; }}
-    .xu-pos {{ background: rgba(16,185,129,.14); color: #34d399; border: 1px solid rgba(16,185,129,.38); }}
-    .xu-neg {{ background: rgba(244,63,94,.14); color: #fb7185; border: 1px solid rgba(244,63,94,.38); }}
-    .xu-flat {{ background: rgba(255,255,255,.06); color: #d4d4d8; border: 1px solid var(--border); }}
-    .container {{ max-width: 1340px; margin: 0 auto; padding: 20px 16px 64px 16px; display: flex; flex-direction: column; gap: 22px; }}
+    .live-off {{ background: rgba(255,255,255,.05); color: #94a3b8; border: 1px solid var(--border); }}
+    .xu-pill {{ font-family: "JetBrains Mono", monospace; font-size: 11px; font-weight: 700; padding: 3.5px 10px; border-radius: 999px; font-variant-numeric: tabular-nums; }}
+    .xu-pos {{ background: rgba(16,185,129,.14); color: #34d399; border: 1px solid rgba(16,185,129,.35); }}
+    .xu-neg {{ background: rgba(244,63,94,.14); color: #fb7185; border: 1px solid rgba(244,63,94,.35); }}
+    .xu-flat {{ background: rgba(255,255,255,.06); color: #cbd5e1; border: 1px solid var(--border); }}
+    .container {{ max-width: 1360px; margin: 0 auto; padding: 14px 16px 64px 16px; display: flex; flex-direction: column; gap: 16px; }}
     .warn {{ background: rgba(245,158,11,.09); border: 1px solid rgba(245,158,11,.35); color: #fbbf24; padding: 10px 14px; border-radius: 12px; font-size: 13px; }}
     .sec-div {{
-      display: flex; align-items: center; gap: 12px; margin: 12px 0 -8px 0;
-      font-size: 11px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase;
+      display: flex; align-items: center; gap: 10px; margin: 8px 0 -8px 2px;
+      font-size: 10.5px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase;
     }}
-    .sec-div::before, .sec-div::after {{ content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, transparent, currentColor, transparent); opacity: 0.35; }}
-    .sec-div span {{ padding: 3px 12px; border-radius: 999px; border: 1px solid currentColor; background: rgba(10,10,13,.95); }}
+    .sec-div::before {{ content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 10px currentColor; flex-shrink: 0; }}
+    .sec-div::after {{ content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, currentColor, transparent 80%); opacity: 0.28; }}
+    .sec-div span {{ padding: 0; border: none; background: transparent; }}
     .panel {{
       background: var(--surface);
-      border: 1px solid var(--border); border-top-width: 3px; border-radius: 16px; padding: 0 22px 20px 22px;
-      box-shadow: 0 18px 44px rgba(0,0,0,.6);
-      scroll-margin-top: 84px;
+      border: 1px solid var(--border); border-top-width: 2px; border-radius: 18px; padding: 0 20px 18px 20px;
+      box-shadow: 0 20px 50px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.05);
+      scroll-margin-top: 76px;
       overflow: hidden;
     }}
     .phdr {{
       display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
-      margin: 0 -22px 16px -22px; padding: 15px 22px;
+      margin: 0 -20px 14px -20px; padding: 14px 20px;
       border-bottom: 1px solid var(--border);
     }}
-    .ptitle {{ font-size: 17px; font-weight: 800; letter-spacing: -0.015em; color: #ffffff; }}
-    .panel-ai {{ border-color: rgba(34,211,238,.26); border-top-color: #22d3ee; }}
-    .panel-ai .phdr {{ background: linear-gradient(90deg, rgba(34,211,238,.13) 0%, rgba(10,10,13,.4) 65%); border-bottom-color: rgba(34,211,238,.22); }}
-    .panel-ai .ptitle {{ color: #22d3ee; }}
-    .panel-gold {{ border-color: rgba(245,158,11,.26); border-top-color: #f59e0b; }}
-    .panel-gold .phdr {{ background: linear-gradient(90deg, rgba(245,158,11,.13) 0%, rgba(10,10,13,.4) 65%); border-bottom-color: rgba(245,158,11,.22); }}
-    .panel-gold .ptitle {{ color: #fbbf24; }}
-    .panel-orange {{ border-color: rgba(249,115,22,.26); border-top-color: #f97316; }}
-    .panel-orange .phdr {{ background: linear-gradient(90deg, rgba(249,115,22,.13) 0%, rgba(10,10,13,.4) 65%); border-bottom-color: rgba(249,115,22,.22); }}
-    .panel-orange .ptitle {{ color: #fb923c; }}
-    .panel-blue {{ border-color: rgba(56,189,248,.26); border-top-color: #38bdf8; }}
-    .panel-blue .phdr {{ background: linear-gradient(90deg, rgba(56,189,248,.13) 0%, rgba(10,10,13,.4) 65%); border-bottom-color: rgba(56,189,248,.22); }}
-    .panel-blue .ptitle {{ color: #38bdf8; }}
-    .panel-green {{ border-color: rgba(16,185,129,.26); border-top-color: #10b981; }}
-    .panel-green .phdr {{ background: linear-gradient(90deg, rgba(16,185,129,.13) 0%, rgba(10,10,13,.4) 65%); border-bottom-color: rgba(16,185,129,.22); }}
-    .panel-green .ptitle {{ color: #34d399; }}
-    .panel-purple {{ border-color: rgba(168,85,247,.28); border-top-color: #a855f7; }}
-    .panel-purple .phdr {{ background: linear-gradient(90deg, rgba(168,85,247,.14) 0%, rgba(10,10,13,.4) 65%); border-bottom-color: rgba(168,85,247,.24); }}
-    .panel-purple .ptitle {{ color: #c084fc; }}
-    .panel-lime {{ border-color: rgba(132,204,22,.30); border-top-color: #84cc16; }}
-    .panel-lime .phdr {{ background: linear-gradient(90deg, rgba(132,204,22,.14) 0%, rgba(10,10,13,.4) 65%); border-bottom-color: rgba(132,204,22,.24); }}
-    .panel-lime .ptitle {{ color: #a3e635; }}
-    .pmeta {{ font-size: 12px; color: var(--text-2); }}
-    .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 10px; margin-bottom: 16px; }}
-    .kpi {{ background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 11px 14px; }}
-    .kpi-gold {{ background: rgba(245,158,11,.07); border-color: rgba(245,158,11,.28); }}
-    .kl {{ font-size: 10px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 600; }}
-    .kv {{ font-family: "JetBrains Mono", monospace; font-size: 20px; font-weight: 700; margin-top: 3px; color: #ffffff; }}
-    .filters {{ display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 14px; }}
+    .ptitle {{ font-size: 16.5px; font-weight: 800; letter-spacing: -0.02em; color: #ffffff; }}
+    .panel-ai {{ border-color: rgba(34,211,238,.24); border-top-color: #22d3ee; }}
+    .panel-ai .phdr {{ background: linear-gradient(90deg, rgba(34,211,238,.12) 0%, rgba(12,15,22,.35) 60%); border-bottom-color: rgba(34,211,238,.18); }}
+    .panel-ai .ptitle {{ color: #67e8f9; }}
+    .panel-gold {{ border-color: rgba(245,158,11,.24); border-top-color: #f59e0b; }}
+    .panel-gold .phdr {{ background: linear-gradient(90deg, rgba(245,158,11,.12) 0%, rgba(12,15,22,.35) 60%); border-bottom-color: rgba(245,158,11,.18); }}
+    .panel-gold .ptitle {{ color: #fcd34d; }}
+    .panel-orange {{ border-color: rgba(249,115,22,.24); border-top-color: #f97316; }}
+    .panel-orange .phdr {{ background: linear-gradient(90deg, rgba(249,115,22,.12) 0%, rgba(12,15,22,.35) 60%); border-bottom-color: rgba(249,115,22,.18); }}
+    .panel-orange .ptitle {{ color: #fdba74; }}
+    .panel-blue {{ border-color: rgba(56,189,248,.24); border-top-color: #38bdf8; }}
+    .panel-blue .phdr {{ background: linear-gradient(90deg, rgba(56,189,248,.12) 0%, rgba(12,15,22,.35) 60%); border-bottom-color: rgba(56,189,248,.18); }}
+    .panel-blue .ptitle {{ color: #7dd3fc; }}
+    .panel-green {{ border-color: rgba(16,185,129,.24); border-top-color: #10b981; }}
+    .panel-green .phdr {{ background: linear-gradient(90deg, rgba(16,185,129,.12) 0%, rgba(12,15,22,.35) 60%); border-bottom-color: rgba(16,185,129,.18); }}
+    .panel-green .ptitle {{ color: #6ee7b7; }}
+    .panel-purple {{ border-color: rgba(168,85,247,.26); border-top-color: #a855f7; }}
+    .panel-purple .phdr {{ background: linear-gradient(90deg, rgba(168,85,247,.12) 0%, rgba(12,15,22,.35) 60%); border-bottom-color: rgba(168,85,247,.20); }}
+    .panel-purple .ptitle {{ color: #d8b4fe; }}
+    .panel-lime {{ border-color: rgba(132,204,22,.26); border-top-color: #84cc16; }}
+    .panel-lime .phdr {{ background: linear-gradient(90deg, rgba(132,204,22,.12) 0%, rgba(12,15,22,.35) 60%); border-bottom-color: rgba(132,204,22,.20); }}
+    .panel-lime .ptitle {{ color: #bef264; }}
+    .pmeta {{ font-size: 11.5px; color: var(--text-2); margin-top: 2px; }}
+    .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(122px, 1fr)); gap: 9px; margin-bottom: 14px; }}
+    .kpi {{
+      background: linear-gradient(180deg, rgba(20, 26, 39, 0.88) 0%, rgba(13, 17, 26, 0.92) 100%);
+      border: 1px solid var(--border); border-radius: 12px; padding: 10px 13px;
+      transition: border-color .15s ease, transform .15s ease;
+    }}
+    .kpi:hover {{ border-color: var(--border-hi); transform: translateY(-1px); }}
+    .kpi-gold {{ background: rgba(245,158,11,.08); border-color: rgba(245,158,11,.28); }}
+    .kl {{ font-size: 9.5px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 700; }}
+    .kv {{ font-family: "JetBrains Mono", monospace; font-size: 19px; font-weight: 700; margin-top: 3px; color: #ffffff; }}
+    .filters {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }}
     .fbtn {{
-      background: var(--surface-2); color: #d4d4d8; border: 1px solid var(--border);
-      border-radius: 999px; padding: 6px 13px; font-size: 12px; font-weight: 600; cursor: pointer;
+      background: var(--surface-2); color: #cbd5e1; border: 1px solid var(--border);
+      border-radius: 999px; padding: 5px 12px; font-size: 11.5px; font-weight: 600; cursor: pointer;
       transition: all .14s ease;
     }}
     .fbtn:hover {{ border-color: var(--border-hi); color: #ffffff; }}
-    .fbtn.active {{ background: #fafafa; color: #050507; border-color: #fafafa; }}
-    .twrap {{ overflow-x: auto; border-radius: 12px; border: 1px solid var(--border); background: #070709; }}
+    .fbtn.active {{ background: #f8fafc; color: #05070c; border-color: #f8fafc; }}
+    .twrap {{ overflow-x: auto; border-radius: 13px; border: 1px solid rgba(255,255,255,.07); background: rgba(8, 10, 16, 0.92); }}
     .tbl {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
     .tbl thead th {{
-      text-align: left; padding: 11px 13px; font-size: 10.5px; font-weight: 700;
-      letter-spacing: 0.06em; text-transform: uppercase;
-      color: var(--muted); background: #0d0d11; border-bottom: 1px solid var(--border); white-space: nowrap;
+      text-align: left; padding: 10px 12px; font-size: 10px; font-weight: 700;
+      letter-spacing: 0.07em; text-transform: uppercase;
+      color: var(--muted); background: rgba(15, 19, 29, 0.96); border-bottom: 1px solid var(--border); white-space: nowrap;
     }}
-    .tbl tbody td {{ padding: 11px 13px; border-bottom: 1px solid rgba(255,255,255,0.045); vertical-align: middle; white-space: nowrap; }}
+    .tbl tbody td {{ padding: 10px 12px; border-bottom: 1px solid rgba(255,255,255,0.045); vertical-align: middle; white-space: nowrap; }}
     .tbl tbody tr:last-child td {{ border-bottom: none; }}
     .tbl tbody tr:hover {{ background: rgba(255,255,255,0.032); }}
-    .row-gold {{ background: rgba(245,158,11,.055) !important; }}
+    .row-gold {{ background: linear-gradient(90deg, rgba(16,185,129,.08) 0%, rgba(245,158,11,.03) 35%, transparent 100%) !important; }}
+    .row-gold td:first-child {{ box-shadow: inset 3px 0 0 #10b981; }}
     .num {{ text-align: right !important; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }}
     .sym-link {{ color: #fafafa; font-weight: 700; text-decoration: none; font-size: 13.5px; letter-spacing: 0.01em; }}
     .sym-link:hover {{ color: var(--cyan); text-decoration: underline; }}
@@ -4476,27 +4492,43 @@ def build_full_html(
     .t5-comment {{ font-size: 12.5px; color: #e4e4e7; margin-bottom: 5px; }}
     .t5-warn {{ font-size: 11.5px; color: #fbbf24; }}
     .mkt-card {{
-      border-radius: 16px; padding: 18px 22px;
-      border: 1px solid var(--border); border-left-width: 4px;
+      border-radius: 14px;
+      border: 1px solid var(--border); border-left-width: 3px;
       background: var(--surface);
-      box-shadow: 0 16px 40px rgba(0,0,0,.55);
+      box-shadow: 0 12px 30px rgba(0,0,0,.42), inset 0 1px 0 rgba(255,255,255,.04);
+      overflow: hidden;
     }}
-    .mkt-guclu {{ border-color: rgba(16,185,129,.25); border-left-color: #10b981; background: linear-gradient(90deg, rgba(16,185,129,.07) 0%, var(--surface) 45%); }}
-    .mkt-bekle {{ border-color: rgba(245,158,11,.26); border-left-color: #f59e0b; background: linear-gradient(90deg, rgba(245,158,11,.07) 0%, var(--surface) 45%); }}
-    .mkt-zayif {{ border-color: rgba(244,63,94,.28); border-left-color: #f43f5e; background: linear-gradient(90deg, rgba(244,63,94,.08) 0%, var(--surface) 45%); }}
-    .mkt-top {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }}
-    .mkt-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 9px; margin-bottom: 12px; }}
-    .mkt-box {{ background: #070709; border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; font-size: 12px; }}
-    .mkt-box span {{ display: block; font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 2px; }}
-    .mkt-box b {{ font-family: "JetBrains Mono", monospace; font-size: 12.5px; color: #fafafa; white-space: nowrap; }}
+    .mkt-guclu {{ border-color: rgba(16,185,129,.25); border-left-color: #10b981; background: linear-gradient(90deg, rgba(16,185,129,.08) 0%, var(--surface-solid) 38%); }}
+    .mkt-bekle {{ border-color: rgba(245,158,11,.26); border-left-color: #f59e0b; background: linear-gradient(90deg, rgba(245,158,11,.08) 0%, var(--surface-solid) 38%); }}
+    .mkt-zayif {{ border-color: rgba(244,63,94,.28); border-left-color: #f43f5e; background: linear-gradient(90deg, rgba(244,63,94,.09) 0%, var(--surface-solid) 38%); }}
+    .mkt-bar {{
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 12px;
+      padding: 10px 16px; cursor: pointer; list-style: none; user-select: none;
+    }}
+    .mkt-bar::-webkit-details-marker {{ display: none; }}
+    .mkt-bar-left {{ display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }}
+    .mkt-bar-right {{ display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }}
+    .mkt-title {{ font-size: 13px; font-weight: 800; letter-spacing: 0.02em; color: #f8fafc; }}
+    .mkt-mini-stats {{ display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }}
+    .m-chip {{ background: rgba(7, 10, 17, 0.85); border: 1px solid var(--border); border-radius: 7px; padding: 2.5px 8px; font-size: 11px; color: #cbd5e1; white-space: nowrap; }}
+    .mkt-score-pill {{ font-family: "JetBrains Mono", monospace; font-size: 13px; font-weight: 800; padding: 3px 10px; border-radius: 8px; border: 1px solid var(--cyan); background: rgba(6, 8, 14, 0.9); font-variant-numeric: tabular-nums; }}
+    .mkt-score-pill span {{ font-size: 10px; opacity: .65; }}
+    .mkt-toggle-lbl {{ font-size: 11px; font-weight: 700; color: #94a3b8; background: rgba(255,255,255,.04); border: 1px solid var(--border); padding: 3px 9px; border-radius: 999px; transition: all .14s ease; }}
+    .mkt-bar:hover .mkt-toggle-lbl {{ border-color: var(--border-hi); color: #f8fafc; }}
+    .mkt-card[open] .mkt-toggle-lbl::before {{ content: "▴ Gizle"; }}
+    .mkt-card:not([open]) .mkt-toggle-lbl::before {{ content: "▾ Detay"; }}
+    .mkt-body {{ padding: 12px 16px 14px 16px; border-top: 1px solid var(--border); background: rgba(6, 8, 14, 0.55); }}
+    .mkt-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 8px; margin-bottom: 10px; }}
+    .mkt-box {{ background: rgba(11, 14, 22, 0.92); border: 1px solid var(--border); border-radius: 9px; padding: 8px 11px; font-size: 11.5px; }}
+    .mkt-box span {{ display: block; font-size: 9.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 2px; }}
+    .mkt-box b {{ font-family: "JetBrains Mono", monospace; font-size: 12px; color: #f8fafc; white-space: nowrap; }}
     .mkt-breadth {{
-      margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
-      display: flex; flex-direction: column; gap: 7px; font-size: 12px;
+      margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 6px; font-size: 11.5px;
     }}
-    .mkt-b-row, .mkt-sec-row {{ display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }}
+    .mkt-sec-row {{ display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }}
     .mkt-blbl {{ font-size: 11px; font-weight: 700; color: var(--text-2); margin-right: 2px; }}
-    .b-chip {{ background: #070709; border: 1px solid var(--border); border-radius: 8px; padding: 3px 9px; font-size: 11.5px; color: #d4d4d8; }}
-    .sec-pill {{ background: rgba(255,255,255,.04); border: 1px solid var(--border); border-radius: 999px; padding: 2px 9px; font-size: 11px; color: #d4d4d8; }}
+    .sec-pill {{ background: rgba(255,255,255,.04); border: 1px solid var(--border); border-radius: 999px; padding: 2px 9px; font-size: 11px; color: #cbd5e1; }}
     .sec-pill b {{ color: var(--cyan); font-family: "JetBrains Mono", monospace; margin-left: 3px; }}
     .sec-tag {{ display: inline-block; font-size: 10px; color: var(--text-2); background: rgba(255,255,255,.05); border: 1px solid var(--border); padding: 1px 6px; border-radius: 5px; margin-left: 4px; vertical-align: middle; }}
     .badge-new {{ display: inline-block; font-size: 9.5px; font-weight: 800; color: #052e16; background: #34d399; padding: 1px 6px; border-radius: 5px; margin-left: 4px; vertical-align: middle; letter-spacing: .03em; }}
@@ -4529,7 +4561,7 @@ def build_full_html(
     .sr-sub {{ font-size: 10.5px; color: var(--text-2); font-weight: 500; }}
     .delta-bar {{
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: 14px; padding: 13px 18px; display: flex; flex-direction: column; gap: 9px;
+      border-radius: 12px; padding: 9px 14px; display: flex; flex-direction: column; gap: 7px;
     }}
     .delta-line {{ display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }}
     .delta-lbl {{ font-size: 12px; font-weight: 700; }}
@@ -4557,7 +4589,7 @@ def build_full_html(
     #i10tbl .acc-row td:nth-child(2) {{ white-space: normal; min-width: 150px; }}
     #i10tbl .acc-row td:nth-child(5) {{ white-space: normal; max-width: 195px; }}
     #i10tbl .badge {{ padding: 2px 7px; font-size: 10px; }}
-    #i10tbl .acc-det > td {{ padding: 6px 12px 14px 12px !important; white-space: normal !important; overflow-wrap: anywhere; }}
+    #i10tbl .acc-det > td {{ padding: 8px 14px 14px 14px !important; background: #070a11 !important; border-bottom: 1px solid rgba(34,211,238,.14) !important; white-space: normal !important; overflow-wrap: anywhere; }}
     #i10tbl .sr-pill {{ white-space: normal; flex-wrap: wrap; gap: 3px 5px; }}
     .footer {{ text-align: center; font-size: 11.5px; color: var(--muted); padding-top: 8px; }}
   </style>
@@ -4566,8 +4598,8 @@ def build_full_html(
   <div class="topbar">
     <div class="topbar-in">
       <div class="brand">
-        📡 FATHERPRO TARAMA MERKEZİ {bist100_rozet} {seans_rozet}
-        <span style="font-size:12px;font-weight:500;color:#94a3b8;">🕒 {tr_time} (30 dk otomatik)</span>
+        <span>📡</span><span class="brand-txt">FATHERPRO</span> {bist100_rozet} {seans_rozet}
+        <span style="font-size:11.5px;font-weight:500;color:#64748b;">🕒 {tr_time}</span>
       </div>
       <div class="nav">
         <a href="#top5" class="nav-ai">🧠 FATHERPRO İLK10 ({ilk10_hazir_n}+{ilk10_izle_n})</a>
@@ -4584,31 +4616,34 @@ def build_full_html(
   <div class="container">
     {uyari}
 
-    <!-- -1) BIST 100 (XU100) PİYASA REJİMİ & TEKNİK YORUM KARTI -->
-    <section class="mkt-card {'mkt-guclu' if xu100_info['rejim_kod']=='GUCLU' else ('mkt-zayif' if xu100_info['rejim_kod']=='ZAYIF' else 'mkt-bekle')}">
-      <div class="mkt-top">
-        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:10px;">
-          <span style="font-size:17px;font-weight:800;color:#f8fafc;">🏛️ BIST 100 PİYASA REJİMİ</span>
-          <span class="badge {'b-pb' if xu100_info['rejim_kod']=='GUCLU' else ('b-sqz' if xu100_info['rejim_kod']=='ZAYIF' else 'b-gold')}" style="font-size:12px;padding:4px 11px;">{xu100_info['rejim']}</span>
-          <span class="risk-pill {'risk-guclu' if xu100_info['rejim_kod']=='GUCLU' else ('risk-zayif' if xu100_info['rejim_kod']=='ZAYIF' else 'risk-bekle')}">{'🟢 Risk: Normal (%80–100)' if xu100_info['rejim_kod']=='GUCLU' else ('🔴 Risk: Düşük (%25–30 · Nakit Ağırlıklı)' if xu100_info['rejim_kod']=='ZAYIF' else '🟡 Risk: Yarım (%50 · RS+ Seçici)')}</span>
-          {bist100_rozet}
+    <!-- -1) BIST 100 (XU100) KOMPAKT PİYASA REJİMİ ŞERİDİ (AÇILIR-KAPANIR DETAY) -->
+    <details class="mkt-card {'mkt-guclu' if xu100_info['rejim_kod']=='GUCLU' else ('mkt-zayif' if xu100_info['rejim_kod']=='ZAYIF' else 'mkt-bekle')}">
+      <summary class="mkt-bar">
+        <div class="mkt-bar-left">
+          <span class="mkt-title">🏛️ BIST 100</span>
+          <span class="badge {'b-pb' if xu100_info['rejim_kod']=='GUCLU' else ('b-sqz' if xu100_info['rejim_kod']=='ZAYIF' else 'b-gold')}">{xu100_info['rejim']}</span>
+          <span class="risk-pill {'risk-guclu' if xu100_info['rejim_kod']=='GUCLU' else ('risk-zayif' if xu100_info['rejim_kod']=='ZAYIF' else 'risk-bekle')}">{'🟢 Risk %80–100' if xu100_info['rejim_kod']=='GUCLU' else ('🔴 Risk %25–30' if xu100_info['rejim_kod']=='ZAYIF' else '🟡 Risk %50')}</span>
         </div>
-        <div class="t5-score" style="font-size:16px;padding:3px 11px;border-color:{'#34d399' if xu100_info['skor']>=70 else ('#f87171' if xu100_info['skor']<45 else '#fbbf24')};color:{'#34d399' if xu100_info['skor']>=70 else ('#f87171' if xu100_info['skor']<45 else '#fbbf24')};">
-          {xu100_info['skor']}<span>/100</span>
+        <div class="mkt-bar-right">
+          {breadth_inline_html}
+          <span class="mkt-score-pill" style="border-color:{'#34d399' if xu100_info['skor']>=70 else ('#f87171' if xu100_info['skor']<45 else '#fbbf24')};color:{'#34d399' if xu100_info['skor']>=70 else ('#f87171' if xu100_info['skor']<45 else '#fbbf24')};">{xu100_info['skor']}<span>/100</span></span>
+          <span class="mkt-toggle-lbl"></span>
         </div>
+      </summary>
+      <div class="mkt-body">
+        <div class="mkt-grid">
+          <div class="mkt-box"><span>🗓️ Haftalık Tillson T3</span><b>{xu100_info['w_t3']}</b></div>
+          <div class="mkt-box"><span>📅 Günlük EMA34 / 200</span><b>{xu100_info['d_e34']} · {xu100_info['d_e200']}</b></div>
+          <div class="mkt-box"><span>🛡️ Supertrend (1G)</span><b>{xu100_info['st']}</b></div>
+          <div class="mkt-box"><span>⚡ MACD / RSI (1G)</span><b>{xu100_info['macd']} · RSI {xu100_info['rsi'] if xu100_info['rsi'] is not None else '—'}</b></div>
+          <div class="mkt-box"><span>📐 ADX / ATR (1G)</span><b>ADX {xu100_info['adx']} · ATR %{xu100_info['atr_pct'] if xu100_info['atr_pct'] is not None else '—'}</b></div>
+        </div>
+        <div style="font-size:12px;color:#e2e8f0;margin-bottom:3px;">📊 <b>Teknik Durum:</b> {html.escape(str(xu100_info['yorum']), quote=True)}</div>
+        <div style="font-size:11.5px;color:var(--text-2);">🧭 <b>Strateji Notu:</b> {html.escape(str(xu100_info['tavsiye']), quote=True)}</div>
+        {xu_sr_html}
+        {sektor_bolum_html}
       </div>
-      <div class="mkt-grid">
-        <div class="mkt-box"><span>🗓️ Haftalık Tillson T3</span><b>{xu100_info['w_t3']}</b></div>
-        <div class="mkt-box"><span>📅 Günlük EMA34 / 200</span><b>{xu100_info['d_e34']} · {xu100_info['d_e200']}</b></div>
-        <div class="mkt-box"><span>🛡️ Supertrend (1G)</span><b>{xu100_info['st']}</b></div>
-        <div class="mkt-box"><span>⚡ MACD / RSI (1G)</span><b>{xu100_info['macd']} · RSI {xu100_info['rsi'] if xu100_info['rsi'] is not None else '—'}</b></div>
-        <div class="mkt-box"><span>📐 ADX / ATR (1G)</span><b>ADX {xu100_info['adx']} · ATR %{xu100_info['atr_pct'] if xu100_info['atr_pct'] is not None else '—'}</b></div>
-      </div>
-      <div style="font-size:12.5px;color:#e4e4e7;margin-bottom:3px;">📊 <b>Teknik Durum:</b> {html.escape(str(xu100_info['yorum']), quote=True)}</div>
-      <div style="font-size:12px;color:var(--text-2);">🧭 <b>Strateji Notu:</b> {html.escape(str(xu100_info['tavsiye']), quote=True)}</div>
-      {xu_sr_html}
-      {breadth_html}
-    </section>
+    </details>
 
     {delta_html}
 

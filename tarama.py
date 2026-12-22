@@ -3669,7 +3669,10 @@ def _pro_v5_tek_hisse_analiz(
             "_MACD4_OK": macd_4_ok,
             "_W_YESIL": w_t3_yesil,
             "_W_UST": w_t3_ustunde,
+            "_W_T3_VAL": round(float(w_t3_val), 2) if np.isfinite(w_t3_val) else None,
+            "_D_T3_VAL": round(float(t3_d), 2) if np.isfinite(t3_d) else None,
             "_D_E200_OK": d_e200_ok,
+            "_D_E200_VAL": round(float(e200_d), 2) if np.isfinite(e200_d) else None,
             "_S_TREND": s_trend,
         }
         return kayit_v5, hard_veto, endeks_takildi, skor_takildi
@@ -3894,34 +3897,51 @@ def _kisa_orta_vade_yorum_uret(k: dict) -> tuple:
     # --- ORTA VADE (1G + 1H) YORUMU ---
     w_yesil = bool(k.get("_W_YESIL", False))
     w_ust = bool(k.get("_W_UST", False))
+    w_t3_val = k.get("_W_T3_VAL")
+    d_t3_val = k.get("_D_T3_VAL")
     e200_ok = bool(k.get("_D_E200_OK", False))
+    e200_val = k.get("_D_E200_VAL")
     std_al = bool(k.get("_STD_AL", False))
+    f_now = float(k.get("FIYAT", 0.0))
     e34_pct = float(k.get("E34_UZAK_PCT", 0.0))
     e34_val = float(k.get("D_E34_VAL", 0.0))
     rs1 = float(k.get("RS_1G", 0.0))
     akum = bool(k.get("AKUM_OK", False))
     adx_txt = str(k.get("ADX_DURUM", "—"))
+    e200_s = f" ({e200_val:.2f})" if isinstance(e200_val, (int, float)) else ""
+    wt3_s = f" ({w_t3_val:.2f})" if isinstance(w_t3_val, (int, float)) else ""
 
     ov_parca = []
     if w_yesil and w_ust and e200_ok:
-        ov_parca.append("Orta-uzun vadede ana trend güçlü: Haftalık Tillson T3 AL'da ve fiyat 1G EMA200 üstünde.")
+        ov_parca.append(f"Orta-uzun vadede ana trend güçlü: Haftalık Tillson T3{wt3_s} AL'da ve fiyat 1G EMA200{e200_s} üstünde.")
     elif w_yesil and w_ust:
-        ov_parca.append("Haftalık Tillson T3 AL'da olsa da fiyat henüz 1G EMA200 altında; orta vadede kademeli izlenmeli.")
+        ov_parca.append(f"Haftalık Tillson T3{wt3_s} AL'da olsa da fiyat henüz 1G EMA200{e200_s} altında; orta vadede kademeli izlenmeli.")
     elif (w_yesil or w_ust) and e200_ok:
-        ov_parca.append("Fiyat 1G EMA200 üstünde ve Haftalık T3 dönüş eşiğinde; ana yapı korunuyor.")
+        ov_parca.append(f"Fiyat 1G EMA200{e200_s} üstünde ve Haftalık T3{wt3_s} dönüş eşiğinde; ana yapı korunuyor.")
     elif e200_ok:
-        ov_parca.append("1G EMA200 üstünde olmasına rağmen Haftalık T3 henüz SAT baskısında.")
+        ov_parca.append(f"1G EMA200{e200_s} üstünde olmasına rağmen Haftalık T3{wt3_s} henüz SAT baskısında.")
     else:
-        ov_parca.append("Orta vadede ana trend zayıf: Haftalık T3 ve 1G EMA200 baskısı sürüyor.")
+        ov_parca.append(f"Orta vadede ana trend zayıf: Haftalık T3{wt3_s} ve 1G EMA200{e200_s} baskısı sürüyor.")
 
     if 0.0 <= e34_pct <= 2.5:
         ov_parca.append(f"1G EMA34'e ({e34_val:.2f}) +%{e34_pct:.1f} ile şişmemiş ideal bölgede.")
     elif 2.5 < e34_pct <= 6.5:
-        ov_parca.append(f"1G EMA34'ün +%{e34_pct:.1f} üstünde, geri çekilmeler kademeli takip edilebilir.")
+        ov_parca.append(f"1G EMA34'ün ({e34_val:.2f}) +%{e34_pct:.1f} üstünde, geri çekilmeler kademeli takip edilebilir.")
     elif e34_pct > 6.5:
-        ov_parca.append(f"1G EMA34'ten +%{e34_pct:.1f} açılmış (şişmiş); yeni giriş için düzeltme beklenmeli.")
+        ov_parca.append(f"1G EMA34'ten ({e34_val:.2f}) +%{e34_pct:.1f} açılmış (şişmiş); yeni giriş için düzeltme beklenmeli.")
     else:
-        ov_parca.append(f"1G EMA34 ({e34_val:.2f}) altında ({e34_pct:.1f}%); orta vade teyit için bu seviye aşılmalı.")
+        if isinstance(d_t3_val, (int, float)) and f_now < d_t3_val:
+            ov_parca.append(
+                f"1G EMA34 ({e34_val:.2f}) altında ({e34_pct:.1f}%); günlük ilk dönüş için 1G T3 ({d_t3_val:.2f}), "
+                f"orta vade teyit için 1G EMA34 ({e34_val:.2f}) üstü günlük kapanış beklenmeli."
+            )
+        elif isinstance(d_t3_val, (int, float)):
+            ov_parca.append(
+                f"Günlük T3 ({d_t3_val:.2f}) üstünde toparlansa da 1G EMA34 ({e34_val:.2f}) altında ({e34_pct:.1f}%); "
+                f"orta vade teyit için 1G EMA34 üstü günlük kapanış beklenmeli."
+            )
+        else:
+            ov_parca.append(f"1G EMA34 ({e34_val:.2f}) altında ({e34_pct:.1f}%); orta vade teyit için bu seviye üstü günlük kapanış beklenmeli.")
 
     ek_not = []
     if std_al:

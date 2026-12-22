@@ -3387,8 +3387,15 @@ def _pro_v5_tek_hisse_analiz(
             s_giris += 3
             artilar.append("EMA34/T3 destek onayından (retest) tepki")
         if vcp_var:
-            s_giris += 2
-            artilar.append("Volatilite sıkışmasından (VCP) çıkış")
+            if fiyat_canli > e34_d and cd > op_d:
+                s_giris += 2
+                artilar.append("Volatilite sıkışmasından (VCP) yukarı çıkış")
+            elif fiyat_canli >= e34_d * 0.99:
+                s_giris += 2
+                artilar.append("Volatilite sıkışması (VCP) — kırılım eşiğinde")
+            else:
+                s_giris += 1
+                artilar.append("Volatilite daralması (sıkışma — henüz EMA34 altı)")
 
         # 2C) Net R:R (max 10)
         if rr_orani >= 2.5:
@@ -3598,7 +3605,12 @@ def _pro_v5_tek_hisse_analiz(
         if alim_alt > alim_ust:
             alim_alt = round(max(stop_fiyat * 1.005, min(destek_taban, fiyat_canli * 0.985)), 2)
             alim_ust = round(max(alim_alt, fiyat_canli), 2)
-        giris_durum = "🟢 İdeal" if (d_e34_uzak_pct <= 2.5 and d_t3_uzak_pct <= 3.0) else "🟡 Kademeli"
+        if d_e34_uzak_pct < -0.5:
+            giris_durum = "🔴 EMA34 Altı (Teyit Bekle)"
+        elif d_e34_uzak_pct <= 2.5 and d_t3_uzak_pct <= 3.0:
+            giris_durum = "🟢 İdeal"
+        else:
+            giris_durum = "🟡 Kademeli"
 
         kayit_v5 = {
             **it,
@@ -5044,7 +5056,7 @@ def build_full_html(
     #i10tbl .acc-row td:nth-child(5) {{ white-space: normal; max-width: 195px; }}
     #i10tbl .badge {{ padding: 2px 7px; font-size: 10px; }}
     #i10tbl .acc-det > td {{ padding: 8px 14px 14px 14px !important; background: #070a11 !important; border-bottom: 1px solid rgba(34,211,238,.14) !important; white-space: normal !important; overflow-wrap: anywhere; }}
-    #i10tbl .sr-pill {{ white-space: normal; flex-wrap: wrap; gap: 3px 5px; }}
+    #i10tbl .sr-pill, #rg-modal .sr-pill {{ white-space: normal; flex-wrap: wrap; gap: 3px 5px; }}
     .hs-wrap {{ position: relative; flex: 0 1 250px; min-width: 195px; }}
     .hs-in-box {{
       display: flex; align-items: center; gap: 7px;

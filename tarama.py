@@ -3857,13 +3857,15 @@ def build_full_html(
             if uy_list:
                 uy_html += f'<div class="t5-warn">⚠️ <b>Dikkat:</b> {html.escape(" · ".join(uy_list), quote=True)}</div>'
             arti_str = html.escape(" · ".join(it.get("ARTILAR", [])), quote=True) or "Çoklu zaman dilimi dengeli görünüm"
+            st_kisa_str = html.escape(" · ".join(it.get("STRATEJILER", [])), quote=True)
+            st_satir_h = f'<div class="sub" style="color:#94a3b8;margin-top:3px;line-height:1.35;">{st_kisa_str}</div>' if st_kisa_str else ""
             i10_rows += f"""
             <tr class="acc-row{' row-gold' if hazir_mi else ''}" data-sym="{sym_i}" onclick="toggleIlk10('{sym_i}')">
               <td class="sub">{idx_i}</td>
               <td>{make_tv_link(sym_i, 'D', 'sym-link')}{yeni_rozet(sym_i)} <span class="sub" style="display:inline;color:{e34_clr};font-weight:700;margin-left:5px;">E34 {e34_pct:+.1f}%</span><div class="sub">{sektor_etiket(sym_i)} <span style="color:#71717a;">· {html.escape(str(it.get('SETUP_TIP','')), quote=True)}</span></div></td>
               <td class="num" style="text-align:center !important;"><b class="mono" style="font-size:15px;color:{sk_clr};">{sk_v}</b><div><span class="badge {sk_cls}" style="font-size:9.5px;padding:1px 6px;">{sk_short}</span></div></td>
               <td>{dur_badge}</td>
-              <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{a_pills}</div></td>
+              <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{a_pills}</div>{st_satir_h}</td>
               <td class="num price">{fiyat_15m_html(sym_i, float(it['TARAMA_FIYATI']), str(it['MUM']))}</td>
               <td class="num"><b class="mono" style="color:#34d399;">{it['RR']:.1f}R</b><div class="sub">Stop {it['STOP_YUZDE']:.1f}%</div></td>
               <td class="num"><span class="acc-btn" id="btn-{sym_i}">▾ Detay</span></td>
@@ -3894,7 +3896,7 @@ def build_full_html(
           <table class="tbl" id="i10tbl">
             <thead><tr>
               <th>#</th><th>HİSSE / EMA34</th><th class="num" style="text-align:center !important;">SKOR</th><th>DURUM</th>
-              <th>AİLELER</th><th class="num">TARAMA / GÜNCEL</th><th class="num">R:R</th><th class="num">DETAY</th>
+              <th>AİLE / TARAMA</th><th class="num">TARAMA / GÜNCEL</th><th class="num">R:R</th><th class="num">DETAY</th>
             </tr></thead>
             <tbody>{i10_rows}</tbody>
           </table>

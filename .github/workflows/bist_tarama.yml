@@ -65,9 +65,18 @@ jobs:
           FORCE_HOLIDAY: ${{ github.event.inputs.force_holiday || 'false' }}
         run: python tarama.py
 
+      - name: Site çıktısı kontrolü (tatil erken çıkışı için)
+        id: site_check
+        run: |
+          if [ -f "_site/index.html" ]; then
+            echo "has_site=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_site=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: İlk tespit hafızasını önbelleğe kaydet
         uses: actions/cache/save@v4
-        if: success()
+        if: success() && steps.site_check.outputs.has_site == 'true'
         with:
           path: state.json
           key: fatherpro-state-${{ github.run_id }}
@@ -88,15 +97,6 @@ jobs:
             git push
           else
             echo "Son commit ${DIFF_DAYS} gun once, aktiflik commit'i gerekmiyor."
-          fi
-
-      - name: Site çıktısı kontrolü (tatil erken çıkışı için)
-        id: site_check
-        run: |
-          if [ -f "_site/index.html" ]; then
-            echo "has_site=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_site=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: GitHub Pages yapılandır

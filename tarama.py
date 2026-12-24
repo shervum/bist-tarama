@@ -3724,7 +3724,12 @@ def _pro_v5_tek_hisse_analiz(
             "_DIV4_VAR": bool(div4_var),
             "_DIV1D_VAR": bool(div1d_var),
             "_IS_FALLBACK_1G": bool(m.get("is_fallback_1g", False)),
+            "_E34_D_OK": bool(fiyat_canli > e34_d),
             "_S_TREND": s_trend,
+            "_S_GIRIS": s_giris,
+            "_S_PARA": s_para,
+            "_DIV_BONUS": div_bonus,
+            "_CEZA": ceza,
         }
         return kayit_v5, hard_veto, endeks_takildi, skor_takildi
 
@@ -4047,7 +4052,37 @@ def _kisa_orta_vade_yorum_uret(k: dict) -> tuple:
     ek_not.append(f"ADX {adx_txt}")
     ov_parca.append(" · ".join(ek_not) + ".")
 
-    return " ".join(kv_parca), " ".join(ov_parca)
+    # Kisa Vade (4S) ve Orta Vade (1G+1H) 0-100 gorsel guc skorlari
+    kv_sk = 0
+    if st4:
+        kv_sk += 26
+    if t3_4:
+        kv_sk += 22
+    if e4_ust:
+        kv_sk += 20
+    if mc4:
+        kv_sk += 12
+    kv_sk += 10 if (50.0 <= rsi4 <= 68.0) else (5 if (45.0 <= rsi4 < 50.0 or rsi4 > 68.0) else (2 if rsi4 >= 32.0 else 0))
+    kv_sk += 10 if rs4 >= 3.0 else (6 if rs4 >= 0.0 else (2 if rs4 >= -3.0 else 0))
+    kv_sk = int(max(0, min(100, kv_sk)))
+
+    ov_sk = 0
+    if w_yesil and w_ust:
+        ov_sk += 26
+    elif w_yesil or w_ust:
+        ov_sk += 13
+    if e200_ok:
+        ov_sk += 20
+    if e34_pct >= 0.0:
+        ov_sk += 20 if e34_pct <= 2.5 else (18 if e34_pct <= 6.5 else 12)
+    if std_al:
+        ov_sk += 14
+    if isinstance(d_rsi, (int, float)):
+        ov_sk += 10 if (52.0 <= d_rsi <= 68.0) else (6 if (45.0 <= d_rsi < 52.0 or d_rsi > 68.0) else (2 if d_rsi >= 32.0 else 0))
+    ov_sk += 10 if rs1 >= 3.0 else (6 if rs1 >= 0.0 else (2 if rs1 >= -3.0 else 0))
+    ov_sk = int(max(0, min(100, ov_sk)))
+
+    return " ".join(kv_parca), " ".join(ov_parca), kv_parca, ov_parca, kv_sk, ov_sk
 
 
 def _temiz_sayi(v, dec: int = 2):
@@ -4133,7 +4168,17 @@ def tum_bist_analiz_json_olustur(
                 continue
             kayit, hard_veto, _, _ = res
 
-        kv_yorum, ov_yorum = _kisa_orta_vade_yorum_uret(kayit)
+        kv_yorum, ov_yorum, kv_bullets, ov_bullets, kv_skor, ov_skor = _kisa_orta_vade_yorum_uret(kayit)
+        ch_out = None
+        if df_d is not None and len(df_d) >= 15:
+            try:
+                _e34_ch = hesapla_ema(df_d["Close"], 34)
+                _c_arr = [_temiz_sayi(x, 2) for x in df_d["Close"].iloc[-30:].tolist()]
+                _e_arr = [_temiz_sayi(x, 2) for x in _e34_ch.iloc[-30:].tolist()]
+                if len(_c_arr) >= 10 and all(x is not None for x in _c_arr):
+                    ch_out = {"c": _c_arr, "e": _e_arr}
+            except Exception:
+                ch_out = None
         taramada_mi = bool(kayit.get("STRATEJILER"))
         g_not = global_filtre_not.get(sym, "")
         if sym in ilk10_durum_map:
@@ -4213,6 +4258,32 @@ def tum_bist_analiz_json_olustur(
             "oz": str(kayit.get("OZET_STR", "")),
             "art": list(kayit.get("ARTILAR", [])),
             "uy": list(kayit.get("UYARILAR", [])),
+            "viz": {
+                "ks": kv_skor,
+                "os": ov_skor,
+                "k": [
+                    1 if kayit.get("_ST4_AL") else 0,
+                    1 if kayit.get("_T3_4_OK") else 0,
+                    1 if kayit.get("_E34_4_UST") else 0,
+                    1 if kayit.get("_MACD4_OK") else 0,
+                ],
+                "o": [
+                    2 if (kayit.get("_W_YESIL") and kayit.get("_W_UST")) else (1 if (kayit.get("_W_YESIL") or kayit.get("_W_UST")) else 0),
+                    1 if kayit.get("_D_E200_OK") else 0,
+                    1 if kayit.get("_E34_D_OK") else 0,
+                    1 if kayit.get("_STD_AL") else 0,
+                ],
+                "sc": [
+                    int(kayit.get("_S_TREND", 0)),
+                    int(kayit.get("_S_GIRIS", 0)),
+                    int(kayit.get("_S_PARA", 0)),
+                    int(kayit.get("_DIV_BONUS", 0)),
+                    int(kayit.get("_CEZA", 0)),
+                ],
+                "kb": kv_bullets,
+                "ob": ov_bullets,
+            },
+            "ch": ch_out,
         }
 
     os.makedirs(os.path.dirname(yol) or ".", exist_ok=True)
@@ -4854,7 +4925,7 @@ def build_full_html(
   <title>FATHERPRO TARAMA MERKEZİ</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {{
       --bg: #05070c;
@@ -4882,7 +4953,7 @@ def build_full_html(
         var(--bg);
       background-attachment: fixed;
       color: var(--text);
-      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       line-height: 1.48;
       -webkit-font-smoothing: antialiased;
     }}
@@ -5246,17 +5317,56 @@ def build_full_html(
       padding: 3px 9px; border-radius: 999px; transition: all .14s ease;
     }}
     .rg-tv-btn:hover {{ background: #38bdf8; color: #05070c; }}
-    .rg-vade-grid {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }}
+    .rg-vade-grid {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; margin-bottom: 12px; }}
     @media (max-width: 720px) {{ .rg-vade-grid {{ grid-template-columns: 1fr; }} }}
     .rg-vade-card {{
-      background: rgba(14, 19, 30, 0.92); border: 1px solid var(--border);
-      border-radius: 12px; padding: 11px 13px; font-size: 12.2px; color: #e2e8f0; line-height: 1.5;
+      background: linear-gradient(180deg, rgba(16, 22, 35, 0.96) 0%, rgba(11, 15, 24, 0.96) 100%);
+      border: 1px solid var(--border); border-radius: 13px; padding: 13px 14px;
+      font-family: "Plus Jakarta Sans", -apple-system, sans-serif;
+      font-size: 13px; color: #e2e8f0; line-height: 1.58;
     }}
-    .rg-vade-card.kv {{ border-left: 3px solid #22d3ee; }}
-    .rg-vade-card.ov {{ border-left: 3px solid #10b981; }}
-    .rg-vade-ttl {{ font-size: 10.5px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; margin-bottom: 5px; display: block; }}
+    .rg-vade-card.kv {{ border-top: 2px solid #22d3ee; }}
+    .rg-vade-card.ov {{ border-top: 2px solid #10b981; }}
+    .rg-vade-hdr {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }}
+    .rg-vade-ttl {{ font-size: 11px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }}
     .rg-vade-card.kv .rg-vade-ttl {{ color: #67e8f9; }}
     .rg-vade-card.ov .rg-vade-ttl {{ color: #6ee7b7; }}
+    .rg-vade-badge {{ font-family: "JetBrains Mono", monospace; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); }}
+    .rg-vbar {{ height: 6px; border-radius: 99px; background: rgba(255,255,255,.07); overflow: hidden; margin-bottom: 9px; }}
+    .rg-vbar-fill {{ height: 100%; border-radius: 99px; transition: width .25s ease; }}
+    .rg-sig-row {{ display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 9px; }}
+    .rg-sig {{ font-family: "JetBrains Mono", monospace; font-size: 10.5px; font-weight: 700; padding: 2.5px 7.5px; border-radius: 7px; border: 1px solid var(--border); }}
+    .rg-sig.ok {{ background: rgba(16,185,129,.14); color: #6ee7b7; border-color: rgba(16,185,129,.35); }}
+    .rg-sig.mid {{ background: rgba(245,158,11,.14); color: #fcd34d; border-color: rgba(245,158,11,.35); }}
+    .rg-sig.no {{ background: rgba(244,63,94,.12); color: #fda4af; border-color: rgba(244,63,94,.30); }}
+    .rg-rsi-wrap {{ margin-bottom: 9px; }}
+    .rg-rsi-top {{ display: flex; justify-content: space-between; font-size: 10.5px; color: #94a3b8; margin-bottom: 3px; font-family: "JetBrains Mono", monospace; }}
+    .rg-rsi-track {{
+      position: relative; height: 6px; border-radius: 99px;
+      background: linear-gradient(90deg, rgba(56,189,248,.65) 0%, rgba(56,189,248,.65) 30%, rgba(244,63,94,.55) 30%, rgba(244,63,94,.55) 50%, rgba(16,185,129,.7) 50%, rgba(16,185,129,.7) 70%, rgba(245,158,11,.75) 70%, rgba(245,158,11,.75) 100%);
+    }}
+    .rg-rsi-dot {{
+      position: absolute; top: 50%; width: 10px; height: 10px; border-radius: 50%;
+      background: #ffffff; border: 2px solid #0b0f18; transform: translate(-50%, -50%);
+      box-shadow: 0 0 8px rgba(255,255,255,.8);
+    }}
+    .rg-bullets {{ margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }}
+    .rg-bullets li {{ position: relative; padding-left: 13px; color: #e2e8f0; font-size: 12.8px; line-height: 1.55; }}
+    .rg-bullets li::before {{ content: "•"; position: absolute; left: 0; color: #64748b; font-weight: 800; }}
+    .rg-chart-box {{
+      background: linear-gradient(180deg, rgba(13, 18, 30, 0.95) 0%, rgba(8, 11, 18, 0.98) 100%);
+      border: 1px solid var(--border); border-radius: 13px; padding: 10px 12px 6px 12px; margin-bottom: 12px;
+    }}
+    .rg-chart-hdr {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; font-size: 11px; color: #94a3b8; }}
+    .rg-chart-leg {{ display: flex; flex-wrap: wrap; gap: 10px; font-size: 10.5px; font-family: "JetBrains Mono", monospace; }}
+    .rg-chart-svg {{ width: 100%; height: auto; display: block; }}
+    .rg-pillars {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 10px 0 8px; }}
+    @media (max-width: 640px) {{ .rg-pillars {{ grid-template-columns: 1fr; }} }}
+    .rg-pil {{ background: rgba(12, 16, 26, 0.9); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }}
+    .rg-pil-top {{ display: flex; justify-content: space-between; font-size: 11px; color: #cbd5e1; margin-bottom: 5px; font-weight: 600; }}
+    .rg-pil-top b {{ font-family: "JetBrains Mono", monospace; color: #fff; }}
+    .rg-pil-bar {{ height: 5px; border-radius: 99px; background: rgba(255,255,255,.07); overflow: hidden; }}
+    .rg-pil-fill {{ height: 100%; border-radius: 99px; }}
     .rg-banner {{
       font-size: 12px; padding: 8px 12px; border-radius: 10px; margin-bottom: 11px;
       background: rgba(245,158,11,.08); border: 1px solid rgba(245,158,11,.28); color: #fcd34d;
@@ -5617,6 +5727,141 @@ def build_full_html(
       return '<div class="sr-pill ' + cls + '"><span class="sr-lbl">' + lbl + '</span> <b>' + Number(obj.f).toFixed(2) + '</b> <span class="sr-sub">(' + pt + ' · ' + escH(obj.k) + ')</span></div>';
     }}
 
+    function _rgChartSvg(it) {{
+      var ch = it.ch;
+      if (!ch || !ch.c || ch.c.length < 10) return '';
+      var cs = ch.c;
+      var es = ch.e || [];
+      var n = cs.length;
+      var sr = it.sr || {{}};
+      var d1f = (sr.d1 && sr.d1.f != null) ? Number(sr.d1.f) : null;
+      var r1f = (sr.r1 && sr.r1.f != null) ? Number(sr.r1.f) : null;
+      var vals = cs.slice();
+      es.forEach(function(v) {{ if (v != null) vals.push(v); }});
+      var rawMin = Math.min.apply(null, vals);
+      var rawMax = Math.max.apply(null, vals);
+      var rawSpan = Math.max(rawMax - rawMin, rawMin * 0.02, 0.01);
+      if (d1f != null && d1f >= rawMin - rawSpan * 0.25 && d1f <= rawMax + rawSpan * 0.25) vals.push(d1f);
+      if (r1f != null && r1f >= rawMin - rawSpan * 0.25 && r1f <= rawMax + rawSpan * 0.25) vals.push(r1f);
+      var mn = Math.min.apply(null, vals);
+      var mx = Math.max.apply(null, vals);
+      var pad = Math.max((mx - mn) * 0.12, mn * 0.008, 0.01);
+      mn -= pad; mx += pad;
+      var W = 760, H = 158, pL = 10, pR = 62, pT = 12, pB = 14;
+      var cw = W - pL - pR, cH = H - pT - pB;
+      function xOf(i) {{ return pL + (i / (n - 1)) * cw; }}
+      function yOf(v) {{ return pT + ((mx - v) / (mx - mn)) * cH; }}
+
+      var cPts = [], ePts = [];
+      for (var i = 0; i < n; i++) {{
+        cPts.push(xOf(i).toFixed(1) + ',' + yOf(cs[i]).toFixed(1));
+        if (es[i] != null) ePts.push(xOf(i).toFixed(1) + ',' + yOf(es[i]).toFixed(1));
+      }}
+      var lastC = cs[n - 1], firstC = cs[0];
+      var lastE = es.length ? es[es.length - 1] : null;
+      var upClr = (lastE != null ? lastC >= lastE : lastC >= firstC) ? '#10b981' : '#f43f5e';
+      var areaD = 'M' + cPts.join(' L') + ' L' + xOf(n - 1).toFixed(1) + ',' + (H - pB) + ' L' + xOf(0).toFixed(1) + ',' + (H - pB) + ' Z';
+      var pct30 = firstC > 0 ? ((lastC / firstC - 1) * 100) : 0;
+      var pct30Cls = pct30 >= 0 ? 'dist-pos' : 'dist-neg';
+
+      var gridHtml = '';
+      for (var g = 0; g < 3; g++) {{
+        var gv = mn + ((mx - mn) * g / 2);
+        var gy = yOf(gv).toFixed(1);
+        gridHtml += '<line x1="' + pL + '" y1="' + gy + '" x2="' + (W - pR) + '" y2="' + gy + '" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>';
+        gridHtml += '<text x="' + (W - pR + 6) + '" y="' + (Number(gy) + 3.5).toFixed(1) + '" fill="#64748b" font-size="10" font-family="JetBrains Mono,monospace">' + gv.toFixed(2) + '</text>';
+      }}
+      var srLines = '';
+      if (d1f != null && d1f >= mn && d1f <= mx) {{
+        var dy = yOf(d1f).toFixed(1);
+        srLines += '<line x1="' + pL + '" y1="' + dy + '" x2="' + (W - pR) + '" y2="' + dy + '" stroke="#10b981" stroke-width="1.1" stroke-dasharray="4 4" opacity="0.75"/>';
+        srLines += '<text x="' + (pL + 4) + '" y="' + (Number(dy) - 3).toFixed(1) + '" fill="#34d399" font-size="9.5" font-weight="700" font-family="JetBrains Mono,monospace">D1 ' + d1f.toFixed(2) + '</text>';
+      }}
+      if (r1f != null && r1f >= mn && r1f <= mx) {{
+        var ry = yOf(r1f).toFixed(1);
+        srLines += '<line x1="' + pL + '" y1="' + ry + '" x2="' + (W - pR) + '" y2="' + ry + '" stroke="#f43f5e" stroke-width="1.1" stroke-dasharray="4 4" opacity="0.75"/>';
+        srLines += '<text x="' + (pL + 4) + '" y="' + (Number(ry) - 3).toFixed(1) + '" fill="#fb7185" font-size="9.5" font-weight="700" font-family="JetBrains Mono,monospace">R1 ' + r1f.toFixed(2) + '</text>';
+      }}
+      var emaLine = ePts.length >= 2 ? '<polyline fill="none" stroke="#f59e0b" stroke-width="1.7" points="' + ePts.join(' ') + '" opacity="0.9"/>' : '';
+      var lx = xOf(n - 1).toFixed(1), ly = yOf(lastC).toFixed(1);
+
+      return '<div class="rg-chart-box">'
+        + '<div class="rg-chart-hdr">'
+        + '  <span>📈 <b>Son ' + n + ' Gün Fiyat &amp; 1G EMA34</b> · <span class="mono ' + pct30Cls + '">' + (pct30 >= 0 ? '+' : '') + pct30.toFixed(1) + '%</span></span>'
+        + '  <div class="rg-chart-leg">'
+        + '    <span style="color:' + upClr + ';">━ Fiyat (' + lastC.toFixed(2) + ')</span>'
+        + '    <span style="color:#f59e0b;">━ 1G EMA34</span>'
+        + '    <span style="color:#34d399;">╌ D1</span>'
+        + '    <span style="color:#fb7185;">╌ R1</span>'
+        + '  </div>'
+        + '</div>'
+        + '<svg class="rg-chart-svg" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">'
+        + '  <defs><linearGradient id="rgGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="' + upClr + '" stop-opacity="0.24"/><stop offset="100%" stop-color="' + upClr + '" stop-opacity="0.01"/></linearGradient></defs>'
+        + gridHtml + srLines
+        + '  <path d="' + areaD + '" fill="url(#rgGrad)"/>'
+        + emaLine
+        + '  <polyline fill="none" stroke="' + upClr + '" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="' + cPts.join(' ') + '"/>'
+        + '  <circle cx="' + lx + '" cy="' + ly + '" r="4" fill="' + upClr + '" stroke="#0b0f18" stroke-width="2"/>'
+        + '</svg></div>';
+    }}
+
+    function _rgRsiMeter(lbl, val) {{
+      if (val == null) return '';
+      var v = Math.max(0, Math.min(100, Number(val)));
+      var zTxt = v > 70 ? 'Aşırı Alım' : (v >= 50 ? 'Güçlü' : (v < 32 ? 'Aşırı Satım' : 'Zayıf'));
+      return '<div class="rg-rsi-wrap">'
+        + '<div class="rg-rsi-top"><span>' + lbl + ': <b style="color:#f8fafc;">' + v.toFixed(1) + '</b></span><span>' + zTxt + '</span></div>'
+        + '<div class="rg-rsi-track"><div class="rg-rsi-dot" style="left:' + v.toFixed(1) + '%;"></div></div>'
+        + '</div>';
+    }}
+
+    function _rgVadeCard(cls, ttl, score, sigs, rsiLbl, rsiVal, bullets, fallbackTxt) {{
+      var sc = score != null ? Number(score) : 50;
+      var clr = sc >= 70 ? '#10b981' : (sc >= 45 ? '#f59e0b' : '#f43f5e');
+      var durum = sc >= 70 ? 'Güçlü' : (sc >= 45 ? 'Dönüş / Dengeli' : 'Baskılı');
+      var sigHtml = sigs.map(function(sg) {{
+        var sCls = sg.st === 2 ? 'ok' : (sg.st === 1 ? 'mid' : 'no');
+        var ic = sg.st === 2 ? '✓' : (sg.st === 1 ? '~' : '✗');
+        return '<span class="rg-sig ' + sCls + '">' + escH(sg.t) + ' ' + ic + '</span>';
+      }}).join('');
+      var bulHtml = '';
+      if (bullets && bullets.length) {{
+        bulHtml = '<ul class="rg-bullets">' + bullets.map(function(b) {{ return '<li>' + escH(b) + '</li>'; }}).join('') + '</ul>';
+      }} else {{
+        bulHtml = '<div style="font-size:12.8px;line-height:1.58;">' + escH(fallbackTxt || '') + '</div>';
+      }}
+      return '<div class="rg-vade-card ' + cls + '">'
+        + '<div class="rg-vade-hdr"><span class="rg-vade-ttl">' + ttl + '</span><span class="rg-vade-badge" style="color:' + clr + ';border-color:' + clr + '55;background:' + clr + '18;">' + durum + ' · ' + sc + '/100</span></div>'
+        + '<div class="rg-vbar"><div class="rg-vbar-fill" style="width:' + sc + '%;background:' + clr + ';"></div></div>'
+        + '<div class="rg-sig-row">' + sigHtml + '</div>'
+        + _rgRsiMeter(rsiLbl, rsiVal)
+        + bulHtml
+        + '</div>';
+    }}
+
+    function _rgPillarsHtml(it, rs1Txt, rs4Txt) {{
+      var v = it.viz;
+      if (!v || !v.sc || v.sc.length < 3) {{
+        return '<div class="sub" style="margin:6px 0 2px;color:#94a3b8;">📊 ' + escH(it.sk) + ' · <span style="color:#71717a;">RS 1A:' + rs1Txt + ' / 10G:' + rs4Txt + '</span></div>';
+      }}
+      var st = v.sc[0], sg = v.sc[1], sp = v.sc[2], dv = v.sc[3] || 0, cz = v.sc[4] || 0;
+      function pBar(nm, val, mx, clr) {{
+        var w = Math.max(0, Math.min(100, (val / mx) * 100));
+        return '<div class="rg-pil"><div class="rg-pil-top"><span>' + nm + '</span><b>' + val + '/' + mx + '</b></div>'
+          + '<div class="rg-pil-bar"><div class="rg-pil-fill" style="width:' + w.toFixed(0) + '%;background:' + clr + ';"></div></div></div>';
+      }}
+      var ek = [];
+      if (dv > 0) ek.push('<span style="color:#34d399;">Uyum +' + dv + '</span>');
+      if (cz < 0) ek.push('<span style="color:#fb7185;">Ceza ' + cz + '</span>');
+      ek.push('RS 1A: ' + rs1Txt + ' / 10G: ' + rs4Txt);
+      return '<div class="rg-pillars">'
+        + pBar('🧭 Trend &amp; Yapı', st, 30, '#22d3ee')
+        + pBar('🎯 Giriş &amp; R:R', sg, 35, '#10b981')
+        + pBar('💰 Para &amp; RS', sp, 35, '#a855f7')
+        + '</div>'
+        + '<div class="sub" style="margin:0 0 6px;color:#94a3b8;">' + ek.join(' · ') + '</div>';
+    }}
+
     function openRontgen(sym) {{
       closeSearchDrop();
       var ov = document.getElementById('rg-overlay');
@@ -5682,6 +5927,26 @@ def build_full_html(
       var rs1Txt = it.rs1 != null ? ((it.rs1 >= 0 ? '+' : '') + Number(it.rs1).toFixed(1) + '%') : '—';
       var rs4Txt = it.rs4 != null ? ((it.rs4 >= 0 ? '+' : '') + Number(it.rs4).toFixed(1) + '%') : '—';
 
+      var viz = it.viz || {{}};
+      var kArr = viz.k || [0, 0, 0, 0];
+      var oArr = viz.o || [0, 0, 0, 0];
+      var kvSigs = [
+        {{ t: '4S ST', st: kArr[0] ? 2 : 0 }},
+        {{ t: '4S T3', st: kArr[1] ? 2 : 0 }},
+        {{ t: '4S E34', st: kArr[2] ? 2 : 0 }},
+        {{ t: 'MACD', st: kArr[3] ? 2 : 0 }}
+      ];
+      var ovSigs = [
+        {{ t: '1H T3', st: oArr[0] }},
+        {{ t: 'EMA200', st: oArr[1] ? 2 : 0 }},
+        {{ t: '1G E34', st: oArr[2] ? 2 : 0 }},
+        {{ t: '1G ST', st: oArr[3] ? 2 : 0 }}
+      ];
+      var chartHtml = _rgChartSvg(it);
+      var kvCardHtml = _rgVadeCard('kv', '⏱️ KISA VADE (4 SAATLİK)', viz.ks, kvSigs, '4S RSI', it.rsi, viz.kb, it.kv);
+      var ovCardHtml = _rgVadeCard('ov', '🗓️ ORTA VADE (GÜNLÜK &amp; HAFTALIK)', viz.os, ovSigs, '1G RSI', it.drsi, viz.ob, it.ov);
+      var pillarsHtml = _rgPillarsHtml(it, rs1Txt, rs4Txt);
+
       md.innerHTML = ''
         + '<div class="rg-hdr">'
         + '  <div>'
@@ -5704,10 +5969,9 @@ def build_full_html(
         + '  </div>'
         + '</div>'
         + bannerHtml + trHtml
-        + '<div class="rg-vade-grid">'
-        + '  <div class="rg-vade-card kv"><span class="rg-vade-ttl">⏱️ KISA VADE YORUMU (4 SAATLİK)</span>' + escH(it.kv) + '</div>'
-        + '  <div class="rg-vade-card ov"><span class="rg-vade-ttl">🗓️ ORTA VADE YORUMU (GÜNLÜK &amp; HAFTALIK)</span>' + escH(it.ov) + '</div>'
-        + '</div>'
+        + chartHtml
+        + '<div class="rg-vade-grid">' + kvCardHtml + ovCardHtml + '</div>'
+        + pillarsHtml
         + '<div class="t5-metrics">'
         + '  <div><span>🗓️ Haftalık:</span> <b>' + escH(it.w) + '</b></div>'
         + '  <div><span>📅 1G EMA34 (≤%6.5):</span> <b>' + (it.e34v != null ? Number(it.e34v).toFixed(2) : '—') + '</b> · ' + escH(it.e34d) + ' ' + escH(it.e200) + '</div>'
@@ -5719,7 +5983,6 @@ def build_full_html(
         + '  <div><span>🛡️ Stop / Hedef:</span> <b>' + (it.sp != null ? Number(it.sp).toFixed(2) : '—') + '</b> (' + (it.sy != null ? Number(it.sy).toFixed(1) + '%' : '') + ') → <b>' + (it.hp != null ? Number(it.hp).toFixed(2) : '—') + '</b> (' + hyTxt + ' · ' + (it.rr != null ? it.rr : '0') + 'R)</div>'
         + '  <div><span>📊 RSI (4S/1G) / Hacim / RS:</span> <b>' + rsiTxt + '</b> · ' + (it.hx != null ? Number(it.hx).toFixed(1) : '0') + 'x (' + (it.hm != null ? Number(it.hm).toFixed(1) : '0') + 'M ₺' + akumTxt + medTxt + ') · RS ' + (it.rs != null ? ((it.rs >= 0 ? '+' : '') + Number(it.rs).toFixed(1) + '%') : '—') + '</div>'
         + '</div>'
-        + '<div class="sub" style="margin:6px 0 2px;color:#94a3b8;">📊 ' + escH(it.sk) + ' · <span style="color:#71717a;">RS 1A:' + rs1Txt + ' / 10G:' + rs4Txt + '</span></div>'
         + srHtml + rrBar + artHtml + uyHtml
         + '<div class="rg-foot"><span>🕒 Veri: ' + escH(RG_DATA.updated_at) + ' · BIST100: ' + escH(RG_DATA.bist100_rejim) + ' (' + RG_DATA.bist100_skor + '/100)</span><span>ESC ile kapat · Yeni hisse için Ctrl+K</span></div>';
 

@@ -2863,13 +2863,9 @@ def main():
             mb_yeni_list.append(mb_yeni)
         malibaba_df["_yeni_mb"] = mb_yeni_list
 
-    # --- ORTAK ÇIKANLAR (MALİBABA DAHİL) VE TOP 5 SKORLAMA ---
+    # --- ORTAK ÇIKANLAR VE FATHERPRO İLK10 HAVUZU (MALİBABA DAHİL) ---
     tum_birlesik = _gs_tum_sinyalleri_birlestir(
         ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time, malibaba_df=malibaba_df
-    )
-    # Top 5 havuzu simdilik MALİBABA haric tutulur (mevcut PRO v4 dengesi korunur)
-    tum_birlesik_top5 = _gs_tum_sinyalleri_birlestir(
-        ana_df, ek_df, dk_results, td_sonuclar, rsi_haritasi, tr_time
     )
 
     # Sembol bazli kesintisiz ilk tespit saati & fiyati (ORTAK ve TOP 5 icin)
@@ -2933,18 +2929,11 @@ def main():
 
     print(f"   [STATE] Onceki hafiza: {len(prev_state)} kayit | Korunan aktif tespit: {korunan_sayac} | Yeni giren: {len(yeni_girenler)} | Dusen: {len(taramadan_dusenler)} | Aktif: {len(new_state)}")
 
-    # tum_birlesik_top5 icinde ilk tespit saati/fiyati ve meta alanlarini esitle
     birlesik_map = {x["SEMBOL"]: x for x in tum_birlesik}
-    for xt in tum_birlesik_top5:
-        xm = birlesik_map.get(xt["SEMBOL"])
-        if xm:
-            for k_cp in ("MUM", "FIYAT", "YENI_MI", "SEKTOR", "FIYAT_15M", "SAAT_15M", "GUNLUK_PCT"):
-                xt[k_cp] = xm[k_cp]
-
     malibaba_sym_set = set(malibaba_df["SEMBOL"].astype(str).str.upper()) if not malibaba_df.empty else set()
     analiz_cache = {}
     ilk10_list, veto_ozet, veto_adaylar = akilli_top5_sec(
-        tum_birlesik_top5,
+        tum_birlesik,
         skor_verisi_haritasi,
         df_1d_cache,
         fiyat_15m_map,
@@ -3101,7 +3090,7 @@ def _pro_v5_tek_hisse_analiz(
         if d_medyan_ciro_m < ILK10_MIN_MEDYAN_CIRO_M:
             erken_veto = ("likidite", f"💧 Sığ Tahta (20G Medyan {d_medyan_ciro_m:.1f}M ₺ < {ILK10_MIN_MEDYAN_CIRO_M:g}M)")
         elif likidite_ref_m < 5.0:
-            erken_veto = ("likidite", f"💧 Likidite ({likidite_ref_m:.1f}M ₺ < 5M)")
+            erken_veto = ("likidite", f"💧 Bugünkü Ciro Düşük ({likidite_ref_m:.1f}M ₺ < 5M)")
 
         tarama_fiyati = round(float(it["FIYAT"]), 2)
         f15 = fiyat_15m_map.get(sym) if isinstance(fiyat_15m_map, dict) else None
@@ -3184,6 +3173,19 @@ def _pro_v5_tek_hisse_analiz(
         if erken_veto is None and uzak_nedenler:
             erken_veto = ("uzaklik", f"⏳ Gitmiş / Pullback Bekle ({' · '.join(uzak_nedenler[:2])})")
 
+        # Destek / Direnc motoru (stop tamponu ve R1 boslugu icin once hesaplanir)
+        sr_top5 = hesapla_destek_direnc(
+            d,
+            fiyat_canli,
+            atr_d=atr_d,
+            extra_levels=[
+                (e34_d, "EMA34", 2.4),
+                (e55_d, "EMA55", 1.8),
+                (e200_d, "EMA200", 2.8),
+                (std_val, "ST", 2.2),
+            ],
+        )
+
         # 60 Günlük Ana Direnç, EMA200 Duvarı & ATR Bazlı Stop / Hedef / R:R
         st4_al = st4_dir == 1
         st4_yeni_al = (st4_dir == 1) and (prev_st4_dir == -1)
@@ -3203,6 +3205,16 @@ def _pro_v5_tek_hisse_analiz(
         else:
             stop_fiyat = max(0.01, min(m["son5_low"], fiyat_canli * 0.985))
             hedef_atr = fiyat_canli * 1.08
+
+        # Stop avi korumasi: Stop D1 desteginin tam ustunde/cok yakinindaysa (<=%0.45) D1'in 0.25 ATR altina cek
+        d1_ref = sr_top5.get("d1")
+        if isinstance(d1_ref, dict) and d1_ref.get("fiyat") is not None and fiyat_canli > 0:
+            d1_f = float(d1_ref["fiyat"])
+            if 0 < d1_f < fiyat_canli and stop_fiyat >= d1_f and ((stop_fiyat - d1_f) / fiyat_canli * 100.0) <= 0.45:
+                tampon = max(0.01, min(0.25 * atr_d, d1_f * 0.012)) if (np.isfinite(atr_d) and atr_d > 0) else max(0.01, d1_f * 0.008)
+                yeni_stop = round(max(0.01, d1_f - tampon), 2)
+                if yeni_stop < d1_f and ((fiyat_canli - yeni_stop) / fiyat_canli) <= 0.12:
+                    stop_fiyat = yeni_stop
 
         # Son 60 gün tepe direnci (bugün hariç son 60 gün)
         d_60 = d["High"].iloc[-61:-1] if len(d) >= 62 else d["High"].iloc[:-1]
@@ -3296,18 +3308,6 @@ def _pro_v5_tek_hisse_analiz(
                     akumulasyon_ok = True
         hx_eff = max(hx, d_rvol) if kapanis_modu else max(hx, prev_hx, d_rvol)
 
-        # Destek / Direnc motoru (R1 boslugu artik dogrudan PRO v5 Giris/Risk sutununda puanlanir!)
-        sr_top5 = hesapla_destek_direnc(
-            d,
-            fiyat_canli,
-            atr_d=atr_d,
-            extra_levels=[
-                (e34_d, "EMA34", 2.4),
-                (e55_d, "EMA55", 1.8),
-                (e200_d, "EMA200", 2.8),
-                (std_val, "ST", 2.2),
-            ],
-        )
         r1_info = sr_top5.get("r1")
         r1_pct = float(r1_info["pct"]) if (r1_info and isinstance(r1_info.get("pct"), (int, float))) else 99.0
 
@@ -4140,7 +4140,7 @@ def tum_bist_analiz_json_olustur(
             r_durum = ilk10_durum_map[sym]
         elif g_not:
             r_durum = "GLOBAL_DISI"
-        elif hard_veto is not None:
+        elif taramada_mi and hard_veto is not None:
             r_durum = "VETOLU"
         elif taramada_mi:
             r_durum = "TARAMADA"
@@ -4851,7 +4851,6 @@ def build_full_html(
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="refresh" content="300" />
   <title>FATHERPRO TARAMA MERKEZİ</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -5274,6 +5273,7 @@ def build_full_html(
       <div class="brand">
         <span>📡</span><span class="brand-txt">FATHERPRO</span> {bist100_rozet} {seans_rozet}
         <span style="font-size:11.5px;font-weight:500;color:#64748b;">🕒 {tr_time}</span>
+        <button id="upd-pill" type="button" onclick="location.reload()" style="display:none;background:rgba(16,185,129,.16);color:#34d399;border:1px solid rgba(16,185,129,.42);border-radius:999px;padding:3px 10px;font-size:10.5px;font-weight:700;cursor:pointer;">🔄 Yeni tarama hazır — Yenile</button>
       </div>
       <div class="hs-wrap" id="hs-wrap">
         <div class="hs-in-box">
@@ -5446,7 +5446,7 @@ def build_full_html(
       <div>
         <div style="font-size:16px;font-weight:800;color:#f8fafc;">📊 FATHERPRO Canlı Excel Performans Takip Tablosu</div>
         <div style="font-size:12.5px;color:#94a3b8;margin-top:3px;">
-          6 tarama grubu kendi sekmesinde (FATHERPRO_ILK10 dahil) · 14:20 ve 18:27 resmi kapanışlarında otomatik kayıt · Canlı fiyat &amp; % fark takibi
+          6 tarama grubu kendi sekmesinde (FATHERPRO_ILK10 dahil) · 18:27 resmi gün sonu kapanışında otomatik kayıt · Canlı fiyat &amp; % fark takibi
         </div>
       </div>
       <a class="excel-btn" href="{GSHEET_WEB_URL}" target="_blank" rel="noopener noreferrer">
@@ -5470,7 +5470,41 @@ def build_full_html(
     var RG_SEL_IDX = -1;
     var RG_CUR_LIST = [];
     var RG_VER = "{int(time.time())}";
+    var PAGE_UPDATED = "{tr_time}";
+    var HAS_NEW_DATA = false;
     var RG_QUICK = ["THYAO", "ASELS", "GARAN", "TUPRS", "BIMAS", "EREGL", "KCHOL", "AKBNK"];
+
+    function isUserBusy() {{
+      var ov = document.getElementById('rg-overlay');
+      if (ov && ov.classList.contains('open')) return true;
+      var dr = document.getElementById('hs-drop');
+      if (dr && dr.classList.contains('open')) return true;
+      var inp = document.getElementById('hs-inp');
+      if (inp && document.activeElement === inp) return true;
+      var openDet = document.querySelector('#i10tbl .acc-det[style*="table-row"]');
+      if (openDet) return true;
+      return false;
+    }}
+
+    function checkFreshData() {{
+      fetch('state.json?t=' + Date.now(), {{ cache: 'no-cache' }})
+        .then(function(r) {{ return r.ok ? r.json() : null; }})
+        .then(function(d) {{
+          if (!d || !d.updated_at || d.updated_at === PAGE_UPDATED) return;
+          HAS_NEW_DATA = true;
+          if (!isUserBusy()) {{
+            location.reload();
+          }} else {{
+            var pill = document.getElementById('upd-pill');
+            if (pill) {{
+              pill.textContent = '🔄 Yeni tarama (' + d.updated_at.slice(-5) + ') — Yenile';
+              pill.style.display = 'inline-block';
+            }}
+          }}
+        }})
+        .catch(function() {{}});
+    }}
+    setInterval(checkFreshData, 60000);
 
     function escH(s) {{
       return String(s == null ? '' : s)
@@ -5572,6 +5606,9 @@ def build_full_html(
     function closeRontgen() {{
       var ov = document.getElementById('rg-overlay');
       if (ov) ov.classList.remove('open');
+      if (HAS_NEW_DATA && !isUserBusy()) {{
+        setTimeout(function() {{ if (!isUserBusy()) location.reload(); }}, 350);
+      }}
     }}
 
     function _rgSrPill(lbl, obj, cls) {{
@@ -6026,15 +6063,13 @@ def _gs_sekme_satir_formulleri(satir_no: int, sep: str) -> tuple:
 
 
 def _gs_kayit_saati_mi(simdi_ist: datetime) -> bool:
-    """BIST tatillerinde False; normal gunde 14:16-14:44 ve 18:15-19:30, yarim gunde 12:45-13:45 arasi True."""
+    """BIST tatillerinde False; normal gunde yalnizca gun sonu 18:15-19:30, yarim gunde 12:45-13:45 arasi True."""
     if _bist_tatil_mi(simdi_ist.date()):
         return False
     dk = simdi_ist.hour * 60 + simdi_ist.minute
     if _bist_yarim_gun_mu(simdi_ist.date()):
         return (12 * 60 + 45) <= dk <= (13 * 60 + 45)
-    oglen_kapanis = (14 * 60 + 16) <= dk <= (14 * 60 + 44)
-    aksam_kapanis = (18 * 60 + 15) <= dk <= (19 * 60 + 30)
-    return oglen_kapanis or aksam_kapanis
+    return (18 * 60 + 15) <= dk <= (19 * 60 + 30)
 
 
 def _gs_modern_sekme_tasarla(sh, ws, banner_baslik: str, rgb: tuple, sekme_index: int):
@@ -6236,7 +6271,7 @@ def _gs_ozet_karne_hazirla(sh, sep: str, tr_time: str):
         f'=IF(COUNT(H3:H{t_row - 1})>0{sep}MIN(H3:H{t_row - 1}){sep}"")',
     ])
 
-    not_satiri = [["ℹ️ Kayıtlar yalnızca 14:20 ve 18:27 resmi kapanışlarında otomatik eklenir. Genel Ort. Fark % hisse sayısına göre ağırlıklı hesaplanır.", "", "", "", "", "", "", ""]]
+    not_satiri = [["ℹ️ Kayıtlar yalnızca 18:27 resmi gün sonu kapanışında otomatik eklenir. Genel Ort. Fark % hisse sayısına göre ağırlıklı hesaplanır.", "", "", "", "", "", "", ""]]
 
     # Eski 7 satirlik karneden alt satirlarda kalinti kalmasin diye temizle, sonra uzerine yaz
     ws.batch_clear([f"A{t_row + 2}:H{t_row + 6}"])
@@ -6408,7 +6443,7 @@ def google_sheets_aktar(
     # 3) Kayit penceresi disinda Google Sheets API'ye hic baglanip OZET_KARNE'yi sifirlama
     force_gs = os.environ.get("FORCE_GSHEET", "").strip().lower() in ("1", "true", "yes")
     if (not force_gs) and (not _gs_kayit_saati_mi(simdi_ist)):
-        print(f"[GSHEET] Saat {tr_time} (kayit saatleri: 14:16-14:44 & 18:15-19:30). API cagrisi atlandi.")
+        print(f"[GSHEET] Saat {tr_time} (kayit saati: yalnizca gun sonu 18:15-19:30). API cagrisi atlandi.")
         return
     if force_gs:
         print(f"[GSHEET] Manuel force_gsheet=true aktif — kayit penceresi disinda guncelleniyor ({tr_time}).")

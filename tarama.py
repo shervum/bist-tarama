@@ -3925,22 +3925,24 @@ def _kisa_orta_vade_yorum_uret(k: dict) -> tuple:
     e4_val = float(k.get("EMA34", 0.0))
     t3_val = float(k.get("T3", 0.0))
     f_now = float(k.get("FIYAT", 0.0))
+    e4_pct = ((f_now - e4_val) / e4_val * 100.0) if (e4_val > 0 and f_now > 0) else 0.0
+    e4_s = f"{e4_val:.2f} · {e4_pct:+.1f}%"
     is_fb = bool(k.get("_IS_FALLBACK_1G", False))
     tf_lbl = "1G yedek" if is_fb else "4S"
 
     kv_parca = []
     if st4 and t3_4 and e4_ust:
-        kv_parca.append(f"{tf_lbl} görünüm güçlü pozitif: Supertrend ve T3 ({t3_val:.2f}) AL'da, fiyat {tf_lbl} EMA34 ({e4_val:.2f}) üstünde.")
+        kv_parca.append(f"{tf_lbl} görünüm güçlü pozitif: Supertrend ve T3 ({t3_val:.2f}) AL'da, fiyat {tf_lbl} EMA34 ({e4_s}) üstünde.")
     elif (st4 or t3_4) and e4_ust:
-        kv_parca.append(f"{tf_lbl} görünüm toparlanıyor: Fiyat {tf_lbl} EMA34 ({e4_val:.2f}) üstünde, {'Supertrend' if st4 else tf_lbl + ' T3'} AL tarafında.")
+        kv_parca.append(f"{tf_lbl} görünüm toparlanıyor: Fiyat {tf_lbl} EMA34 ({e4_s}) üstünde, {'Supertrend' if st4 else tf_lbl + ' T3'} AL tarafında.")
     elif st4 or t3_4:
-        kv_parca.append(f"{tf_lbl} görünüm kararsız/dönüş aşamasında: Kısa vadede {tf_lbl} EMA34 ({e4_val:.2f}) üstü kalıcılık aranmalı.")
+        kv_parca.append(f"{tf_lbl} görünüm kararsız/dönüş aşamasında: Kısa vadede {tf_lbl} EMA34 ({e4_s}) üstü kalıcılık aranmalı.")
     elif e4_ust:
-        kv_parca.append(f"{tf_lbl} EMA34 ({e4_val:.2f}) üstünde tutunsa da Supertrend ve {tf_lbl} T3 ({t3_val:.2f}) henüz SAT'ta; kısa vade teyit için T3'ün yeşile dönmesi beklenmeli.")
+        kv_parca.append(f"{tf_lbl} EMA34 ({e4_s}) üstünde tutunsa da Supertrend ve {tf_lbl} T3 ({t3_val:.2f}) henüz SAT'ta; kısa vade teyit için T3'ün yeşile dönmesi beklenmeli.")
     elif t3_val > 0 and f_now >= t3_val:
-        kv_parca.append(f"{tf_lbl} görünüm baskılı: Fiyat {tf_lbl} T3 ({t3_val:.2f}) üstünde olsa da T3 eğimi henüz yeşile dönmedi ve Supertrend SAT'ta; kısa vade teyit için T3'ün yeşile dönmesi ve {tf_lbl} EMA34 ({e4_val:.2f}) üstü kapanış beklenmeli.")
+        kv_parca.append(f"{tf_lbl} görünüm baskılı: Fiyat {tf_lbl} T3 ({t3_val:.2f}) üstünde olsa da T3 eğimi henüz yeşile dönmedi ve Supertrend SAT'ta; kısa vade teyit için T3'ün yeşile dönmesi ve {tf_lbl} EMA34 ({e4_s}) üstü kapanış beklenmeli.")
     else:
-        kv_parca.append(f"{tf_lbl} görünüm satıcılı/baskılı: Supertrend ve T3 SAT'ta; kısa vade ilk dönüş için {tf_lbl} T3 ({t3_val:.2f}), teyit için {tf_lbl} EMA34 ({e4_val:.2f}) üstü kapanış beklenmeli.")
+        kv_parca.append(f"{tf_lbl} görünüm satıcılı/baskılı: Supertrend ve T3 SAT'ta; kısa vade ilk dönüş için {tf_lbl} T3 ({t3_val:.2f}), teyit için {tf_lbl} EMA34 ({e4_s}) üstü kapanış beklenmeli.")
 
     if rs4 >= 3.0:
         kv_parca.append(f"10G RS ({rs4:+.1f}%) ile kısa vadede endeksten güçlü ayrışıyor.")
@@ -4169,16 +4171,6 @@ def tum_bist_analiz_json_olustur(
             kayit, hard_veto, _, _ = res
 
         kv_yorum, ov_yorum, kv_bullets, ov_bullets, kv_skor, ov_skor = _kisa_orta_vade_yorum_uret(kayit)
-        ch_out = None
-        if df_d is not None and len(df_d) >= 15:
-            try:
-                _e34_ch = hesapla_ema(df_d["Close"], 34)
-                _c_arr = [_temiz_sayi(x, 2) for x in df_d["Close"].iloc[-30:].tolist()]
-                _e_arr = [_temiz_sayi(x, 2) for x in _e34_ch.iloc[-30:].tolist()]
-                if len(_c_arr) >= 10 and all(x is not None for x in _c_arr):
-                    ch_out = {"c": _c_arr, "e": _e_arr}
-            except Exception:
-                ch_out = None
         taramada_mi = bool(kayit.get("STRATEJILER"))
         g_not = global_filtre_not.get(sym, "")
         if sym in ilk10_durum_map:
@@ -4283,7 +4275,6 @@ def tum_bist_analiz_json_olustur(
                 "kb": kv_bullets,
                 "ob": ov_bullets,
             },
-            "ch": ch_out,
         }
 
     os.makedirs(os.path.dirname(yol) or ".", exist_ok=True)
@@ -5353,13 +5344,29 @@ def build_full_html(
     .rg-bullets {{ margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }}
     .rg-bullets li {{ position: relative; padding-left: 13px; color: #e2e8f0; font-size: 12.8px; line-height: 1.55; }}
     .rg-bullets li::before {{ content: "•"; position: absolute; left: 0; color: #64748b; font-weight: 800; }}
-    .rg-chart-box {{
+    .rg-lad-box {{
       background: linear-gradient(180deg, rgba(13, 18, 30, 0.95) 0%, rgba(8, 11, 18, 0.98) 100%);
-      border: 1px solid var(--border); border-radius: 13px; padding: 10px 12px 6px 12px; margin-bottom: 12px;
+      border: 1px solid var(--border); border-radius: 13px; padding: 10px 13px; margin-bottom: 12px;
     }}
-    .rg-chart-hdr {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; font-size: 11px; color: #94a3b8; }}
-    .rg-chart-leg {{ display: flex; flex-wrap: wrap; gap: 10px; font-size: 10.5px; font-family: "JetBrains Mono", monospace; }}
-    .rg-chart-svg {{ width: 100%; height: auto; display: block; }}
+    .rg-lad-hdr {{ display: flex; justify-content: space-between; align-items: center; font-size: 10.5px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: #94a3b8; margin-bottom: 7px; }}
+    .rg-lad-list {{ display: flex; flex-direction: column; gap: 4px; }}
+    .rg-lad-row {{
+      display: grid; grid-template-columns: 145px 1fr 135px; align-items: center; gap: 10px;
+      padding: 5px 10px; border-radius: 8px; background: rgba(255,255,255,.022); border: 1px solid rgba(255,255,255,.04);
+      font-size: 12px;
+    }}
+    @media (max-width: 560px) {{ .rg-lad-row {{ grid-template-columns: 118px 1fr 112px; gap: 6px; padding: 5px 8px; font-size: 11.5px; }} }}
+    .rg-lad-row.now {{
+      background: linear-gradient(90deg, rgba(34,211,238,.14) 0%, rgba(16,185,129,.08) 100%);
+      border-color: rgba(34,211,238,.42); box-shadow: 0 0 14px rgba(34,211,238,.10);
+      padding: 6.5px 10px;
+    }}
+    .rg-lad-name {{ display: flex; align-items: center; gap: 6px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+    .rg-lad-tag {{ font-size: 9.5px; font-weight: 600; color: #64748b; background: rgba(255,255,255,.04); padding: 1px 5px; border-radius: 4px; }}
+    .rg-lad-bar {{ height: 5px; border-radius: 99px; background: rgba(255,255,255,.05); overflow: hidden; }}
+    .rg-lad-fill {{ height: 100%; border-radius: 99px; opacity: 0.85; }}
+    .rg-lad-val {{ text-align: right; font-family: "JetBrains Mono", monospace; font-weight: 700; white-space: nowrap; }}
+    .rg-lad-pct {{ font-size: 10.5px; font-weight: 600; margin-left: 5px; }}
     .rg-pillars {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 10px 0 8px; }}
     @media (max-width: 640px) {{ .rg-pillars {{ grid-template-columns: 1fr; }} }}
     .rg-pil {{ background: rgba(12, 16, 26, 0.9); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }}
@@ -5727,90 +5734,59 @@ def build_full_html(
       return '<div class="sr-pill ' + cls + '"><span class="sr-lbl">' + lbl + '</span> <b>' + Number(obj.f).toFixed(2) + '</b> <span class="sr-sub">(' + pt + ' · ' + escH(obj.k) + ')</span></div>';
     }}
 
-    function _rgChartSvg(it) {{
-      var ch = it.ch;
-      if (!ch || !ch.c || ch.c.length < 10) return '';
-      var cs = ch.c;
-      var es = ch.e || [];
-      var n = cs.length;
+    function _rgLadderHtml(it) {{
+      if (it.f == null || Number(it.f) <= 0) return '';
+      var f = Number(it.f);
       var sr = it.sr || {{}};
-      var d1f = (sr.d1 && sr.d1.f != null) ? Number(sr.d1.f) : null;
-      var r1f = (sr.r1 && sr.r1.f != null) ? Number(sr.r1.f) : null;
-      var spf = (it.sp != null) ? Number(it.sp) : null;
-      var vals = cs.slice();
-      es.forEach(function(v) {{ if (v != null) vals.push(v); }});
-      var rawMin = Math.min.apply(null, vals);
-      var rawMax = Math.max.apply(null, vals);
-      var rawSpan = Math.max(rawMax - rawMin, rawMin * 0.02, 0.01);
-      if (d1f != null && d1f >= rawMin - rawSpan * 0.25 && d1f <= rawMax + rawSpan * 0.25) vals.push(d1f);
-      if (r1f != null && r1f >= rawMin - rawSpan * 0.25 && r1f <= rawMax + rawSpan * 0.25) vals.push(r1f);
-      if (spf != null && spf >= rawMin - rawSpan * 0.25 && spf <= rawMax + rawSpan * 0.25) vals.push(spf);
-      var mn = Math.min.apply(null, vals);
-      var mx = Math.max.apply(null, vals);
-      var pad = Math.max((mx - mn) * 0.12, mn * 0.008, 0.01);
-      mn -= pad; mx += pad;
-      var W = 760, H = 158, pL = 10, pR = 62, pT = 12, pB = 14;
-      var cw = W - pL - pR, cH = H - pT - pB;
-      function xOf(i) {{ return pL + (i / (n - 1)) * cw; }}
-      function yOf(v) {{ return pT + ((mx - v) / (mx - mn)) * cH; }}
+      var lvls = [];
+      if (it.hp != null) lvls.push({{ k: 'tgt', lbl: '🎯 Hedef', p: Number(it.hp), clr: '#34d399', tag: (it.rr != null ? it.rr + 'R' : '') }});
+      if (sr.r1 && sr.r1.f != null) lvls.push({{ k: 'r1', lbl: '🔴 R1 Direnç', p: Number(sr.r1.f), clr: '#fb7185', tag: sr.r1.k || '' }});
+      if (it.e34v != null) lvls.push({{ k: 'e34', lbl: '📊 1G EMA34', p: Number(it.e34v), clr: '#fbbf24', tag: '' }});
+      lvls.push({{ k: 'now', lbl: '⚡ GÜNCEL FİYAT', p: f, clr: '#22d3ee', tag: '' }});
+      if (sr.d1 && sr.d1.f != null) lvls.push({{ k: 'd1', lbl: '🟢 D1 Destek', p: Number(sr.d1.f), clr: '#34d399', tag: sr.d1.k || '' }});
+      if (it.sp != null) lvls.push({{ k: 'sp', lbl: '🛡️ Stop', p: Number(it.sp), clr: '#f87171', tag: '' }});
 
-      var cPts = [], ePts = [];
-      for (var i = 0; i < n; i++) {{
-        cPts.push(xOf(i).toFixed(1) + ',' + yOf(cs[i]).toFixed(1));
-        if (es[i] != null) ePts.push(xOf(i).toFixed(1) + ',' + yOf(es[i]).toFixed(1));
-      }}
-      var lastC = cs[n - 1], firstC = cs[0];
-      var lastE = es.length ? es[es.length - 1] : null;
-      var upClr = (lastE != null ? lastC >= lastE : lastC >= firstC) ? '#10b981' : '#f43f5e';
-      var areaD = 'M' + cPts.join(' L') + ' L' + xOf(n - 1).toFixed(1) + ',' + (H - pB) + ' L' + xOf(0).toFixed(1) + ',' + (H - pB) + ' Z';
-      var pct30 = firstC > 0 ? ((lastC / firstC - 1) * 100) : 0;
-      var pct30Cls = pct30 >= 0 ? 'dist-pos' : 'dist-neg';
+      lvls.sort(function(a, b) {{
+        if (Math.abs(b.p - a.p) > 0.0001) return b.p - a.p;
+        var ord = {{ tgt: 1, r1: 2, e34: 3, now: 4, d1: 5, sp: 6 }};
+        return (ord[a.k] || 9) - (ord[b.k] || 9);
+      }});
 
-      var gridHtml = '';
-      for (var g = 0; g < 3; g++) {{
-        var gv = mn + ((mx - mn) * g / 2);
-        var gy = yOf(gv).toFixed(1);
-        gridHtml += '<line x1="' + pL + '" y1="' + gy + '" x2="' + (W - pR) + '" y2="' + gy + '" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>';
-        gridHtml += '<text x="' + (W - pR + 6) + '" y="' + (Number(gy) + 3.5).toFixed(1) + '" fill="#64748b" font-size="10" font-family="JetBrains Mono,monospace">' + gv.toFixed(2) + '</text>';
-      }}
-      var srLines = '';
-      if (d1f != null && d1f >= mn && d1f <= mx) {{
-        var dy = yOf(d1f).toFixed(1);
-        srLines += '<line x1="' + pL + '" y1="' + dy + '" x2="' + (W - pR) + '" y2="' + dy + '" stroke="#10b981" stroke-width="1.1" stroke-dasharray="4 4" opacity="0.75"/>';
-        srLines += '<text x="' + (pL + 4) + '" y="' + (Number(dy) - 3).toFixed(1) + '" fill="#34d399" font-size="9.5" font-weight="700" font-family="JetBrains Mono,monospace">D1 ' + d1f.toFixed(2) + '</text>';
-      }}
-      if (r1f != null && r1f >= mn && r1f <= mx) {{
-        var ry = yOf(r1f).toFixed(1);
-        srLines += '<line x1="' + pL + '" y1="' + ry + '" x2="' + (W - pR) + '" y2="' + ry + '" stroke="#f43f5e" stroke-width="1.1" stroke-dasharray="4 4" opacity="0.75"/>';
-        srLines += '<text x="' + (pL + 4) + '" y="' + (Number(ry) - 3).toFixed(1) + '" fill="#fb7185" font-size="9.5" font-weight="700" font-family="JetBrains Mono,monospace">R1 ' + r1f.toFixed(2) + '</text>';
-      }}
-      if (spf != null && spf >= mn && spf <= mx) {{
-        var sy = yOf(spf).toFixed(1);
-        srLines += '<line x1="' + pL + '" y1="' + sy + '" x2="' + (W - pR) + '" y2="' + sy + '" stroke="#ef4444" stroke-width="1.35" stroke-dasharray="2 3" opacity="0.9"/>';
-        srLines += '<text x="' + (W - pR - 4) + '" y="' + (Number(sy) + 11).toFixed(1) + '" text-anchor="end" fill="#fca5a5" font-size="9.5" font-weight="700" font-family="JetBrains Mono,monospace">STOP ' + spf.toFixed(2) + '</text>';
-      }}
-      var emaLine = ePts.length >= 2 ? '<polyline fill="none" stroke="#f59e0b" stroke-width="1.7" points="' + ePts.join(' ') + '" opacity="0.9"/>' : '';
-      var lx = xOf(n - 1).toFixed(1), ly = yOf(lastC).toFixed(1);
+      var maxAbsPct = 1;
+      lvls.forEach(function(lv) {{
+        var ap = Math.abs((lv.p - f) / f * 100);
+        if (ap > maxAbsPct) maxAbsPct = ap;
+      }});
+      var gpTxt = it.gp != null ? ((it.gp >= 0 ? '+' : '') + Number(it.gp).toFixed(2) + '%') : '';
+      var gpClr = it.gp > 0 ? '#34d399' : (it.gp < 0 ? '#fb7185' : '#94a3b8');
 
-      return '<div class="rg-chart-box">'
-        + '<div class="rg-chart-hdr">'
-        + '  <span>📈 <b>Son ' + n + ' Gün Fiyat &amp; 1G EMA34</b> · <span class="mono ' + pct30Cls + '">' + (pct30 >= 0 ? '+' : '') + pct30.toFixed(1) + '%</span></span>'
-        + '  <div class="rg-chart-leg">'
-        + '    <span style="color:' + upClr + ';">━ Fiyat (' + lastC.toFixed(2) + ')</span>'
-        + '    <span style="color:#f59e0b;">━ 1G EMA34</span>'
-        + '    <span style="color:#34d399;">╌ D1</span>'
-        + '    <span style="color:#fb7185;">╌ R1</span>'
-        + '    <span style="color:#fca5a5;">┈ Stop</span>'
-        + '  </div>'
-        + '</div>'
-        + '<svg class="rg-chart-svg" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">'
-        + '  <defs><linearGradient id="rgGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="' + upClr + '" stop-opacity="0.24"/><stop offset="100%" stop-color="' + upClr + '" stop-opacity="0.01"/></linearGradient></defs>'
-        + gridHtml + srLines
-        + '  <path d="' + areaD + '" fill="url(#rgGrad)"/>'
-        + emaLine
-        + '  <polyline fill="none" stroke="' + upClr + '" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="' + cPts.join(' ') + '"/>'
-        + '  <circle cx="' + lx + '" cy="' + ly + '" r="4" fill="' + upClr + '" stroke="#0b0f18" stroke-width="2"/>'
-        + '</svg></div>';
+      var rows = lvls.map(function(lv) {{
+        if (lv.k === 'now') {{
+          return '<div class="rg-lad-row now">'
+            + '<div class="rg-lad-name" style="color:#67e8f9;">' + lv.lbl + '</div>'
+            + '<div style="height:2px;background:linear-gradient(90deg,rgba(34,211,238,.55),rgba(16,185,129,.25));border-radius:99px;"></div>'
+            + '<div class="rg-lad-val" style="color:#ffffff;">' + f.toFixed(2) + ' ₺' + (gpTxt ? '<span class="rg-lad-pct" style="color:' + gpClr + ';">' + gpTxt + '</span>' : '') + '</div>'
+            + '</div>';
+        }}
+        var pct = (lv.p - f) / f * 100;
+        var w = Math.max(6, Math.min(100, (Math.abs(pct) / maxAbsPct) * 100));
+        var pTxt = (pct >= 0 ? '+' : '') + pct.toFixed(1) + '%';
+        var pClr = pct >= 0 ? '#34d399' : '#fb7185';
+        if (lv.k === 'r1') pClr = '#fb7185';
+        else if (lv.k === 'e34') pClr = '#fbbf24';
+        else if (lv.k === 'd1') pClr = '#34d399';
+        var tagH = lv.tag ? ' <span class="rg-lad-tag">' + escH(lv.tag) + '</span>' : '';
+        return '<div class="rg-lad-row">'
+          + '<div class="rg-lad-name" style="color:' + lv.clr + ';">' + lv.lbl + tagH + '</div>'
+          + '<div class="rg-lad-bar"><div class="rg-lad-fill" style="width:' + w.toFixed(0) + '%;background:' + lv.clr + ';"></div></div>'
+          + '<div class="rg-lad-val" style="color:#e2e8f0;">' + lv.p.toFixed(2) + ' ₺<span class="rg-lad-pct" style="color:' + pClr + ';">' + pTxt + '</span></div>'
+          + '</div>';
+      }}).join('');
+
+      return '<div class="rg-lad-box">'
+        + '<div class="rg-lad-hdr"><span>🧭 FİYAT SEVİYE HARİTASI (YUKARIDAN AŞAĞIYA)</span><span style="font-weight:600;color:#64748b;text-transform:none;">Hedef · R1 · EMA34 · Fiyat · D1 · Stop</span></div>'
+        + '<div class="rg-lad-list">' + rows + '</div>'
+        + '</div>';
     }}
 
     function _rgRsiMeter(lbl, val) {{
@@ -5950,7 +5926,7 @@ def build_full_html(
         {{ t: '1G E34', st: oArr[2] ? 2 : 0 }},
         {{ t: '1G ST', st: oArr[3] ? 2 : 0 }}
       ];
-      var chartHtml = _rgChartSvg(it);
+      var chartHtml = _rgLadderHtml(it);
       var kvCardHtml = _rgVadeCard('kv', '⏱️ KISA VADE (4 SAATLİK)', viz.ks, kvSigs, '4S RSI', it.rsi, viz.kb, it.kv);
       var ovCardHtml = _rgVadeCard('ov', '🗓️ ORTA VADE (GÜNLÜK &amp; HAFTALIK)', viz.os, ovSigs, '1G RSI', it.drsi, viz.ob, it.ov);
       var pillarsHtml = _rgPillarsHtml(it, rs1Txt, rs4Txt);

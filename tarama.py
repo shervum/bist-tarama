@@ -5736,6 +5736,7 @@ def build_full_html(
       var sr = it.sr || {{}};
       var d1f = (sr.d1 && sr.d1.f != null) ? Number(sr.d1.f) : null;
       var r1f = (sr.r1 && sr.r1.f != null) ? Number(sr.r1.f) : null;
+      var spf = (it.sp != null) ? Number(it.sp) : null;
       var vals = cs.slice();
       es.forEach(function(v) {{ if (v != null) vals.push(v); }});
       var rawMin = Math.min.apply(null, vals);
@@ -5743,6 +5744,7 @@ def build_full_html(
       var rawSpan = Math.max(rawMax - rawMin, rawMin * 0.02, 0.01);
       if (d1f != null && d1f >= rawMin - rawSpan * 0.25 && d1f <= rawMax + rawSpan * 0.25) vals.push(d1f);
       if (r1f != null && r1f >= rawMin - rawSpan * 0.25 && r1f <= rawMax + rawSpan * 0.25) vals.push(r1f);
+      if (spf != null && spf >= rawMin - rawSpan * 0.25 && spf <= rawMax + rawSpan * 0.25) vals.push(spf);
       var mn = Math.min.apply(null, vals);
       var mx = Math.max.apply(null, vals);
       var pad = Math.max((mx - mn) * 0.12, mn * 0.008, 0.01);
@@ -5782,6 +5784,11 @@ def build_full_html(
         srLines += '<line x1="' + pL + '" y1="' + ry + '" x2="' + (W - pR) + '" y2="' + ry + '" stroke="#f43f5e" stroke-width="1.1" stroke-dasharray="4 4" opacity="0.75"/>';
         srLines += '<text x="' + (pL + 4) + '" y="' + (Number(ry) - 3).toFixed(1) + '" fill="#fb7185" font-size="9.5" font-weight="700" font-family="JetBrains Mono,monospace">R1 ' + r1f.toFixed(2) + '</text>';
       }}
+      if (spf != null && spf >= mn && spf <= mx) {{
+        var sy = yOf(spf).toFixed(1);
+        srLines += '<line x1="' + pL + '" y1="' + sy + '" x2="' + (W - pR) + '" y2="' + sy + '" stroke="#ef4444" stroke-width="1.35" stroke-dasharray="2 3" opacity="0.9"/>';
+        srLines += '<text x="' + (W - pR - 4) + '" y="' + (Number(sy) + 11).toFixed(1) + '" text-anchor="end" fill="#fca5a5" font-size="9.5" font-weight="700" font-family="JetBrains Mono,monospace">STOP ' + spf.toFixed(2) + '</text>';
+      }}
       var emaLine = ePts.length >= 2 ? '<polyline fill="none" stroke="#f59e0b" stroke-width="1.7" points="' + ePts.join(' ') + '" opacity="0.9"/>' : '';
       var lx = xOf(n - 1).toFixed(1), ly = yOf(lastC).toFixed(1);
 
@@ -5793,6 +5800,7 @@ def build_full_html(
         + '    <span style="color:#f59e0b;">━ 1G EMA34</span>'
         + '    <span style="color:#34d399;">╌ D1</span>'
         + '    <span style="color:#fb7185;">╌ R1</span>'
+        + '    <span style="color:#fca5a5;">┈ Stop</span>'
         + '  </div>'
         + '</div>'
         + '<svg class="rg-chart-svg" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">'

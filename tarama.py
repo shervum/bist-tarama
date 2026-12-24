@@ -5739,16 +5739,18 @@ def build_full_html(
       var f = Number(it.f);
       var sr = it.sr || {{}};
       var lvls = [];
+      if (sr.r2 && sr.r2.f != null) lvls.push({{ k: 'r2', lbl: '🔴 R2 Direnç', p: Number(sr.r2.f), clr: '#f43f5e', tag: sr.r2.k || '' }});
       if (it.hp != null) lvls.push({{ k: 'tgt', lbl: '🎯 Hedef', p: Number(it.hp), clr: '#34d399', tag: (it.rr != null ? it.rr + 'R' : '') }});
       if (sr.r1 && sr.r1.f != null) lvls.push({{ k: 'r1', lbl: '🔴 R1 Direnç', p: Number(sr.r1.f), clr: '#fb7185', tag: sr.r1.k || '' }});
       if (it.e34v != null) lvls.push({{ k: 'e34', lbl: '📊 1G EMA34', p: Number(it.e34v), clr: '#fbbf24', tag: '' }});
       lvls.push({{ k: 'now', lbl: '⚡ GÜNCEL FİYAT', p: f, clr: '#22d3ee', tag: '' }});
       if (sr.d1 && sr.d1.f != null) lvls.push({{ k: 'd1', lbl: '🟢 D1 Destek', p: Number(sr.d1.f), clr: '#34d399', tag: sr.d1.k || '' }});
       if (it.sp != null) lvls.push({{ k: 'sp', lbl: '🛡️ Stop', p: Number(it.sp), clr: '#f87171', tag: '' }});
+      if (sr.d2 && sr.d2.f != null) lvls.push({{ k: 'd2', lbl: '🟢 D2 Destek', p: Number(sr.d2.f), clr: '#10b981', tag: sr.d2.k || '' }});
 
       lvls.sort(function(a, b) {{
         if (Math.abs(b.p - a.p) > 0.0001) return b.p - a.p;
-        var ord = {{ tgt: 1, r1: 2, e34: 3, now: 4, d1: 5, sp: 6 }};
+        var ord = {{ r2: 1, tgt: 2, r1: 3, e34: 4, now: 5, d1: 6, sp: 7, d2: 8 }};
         return (ord[a.k] || 9) - (ord[b.k] || 9);
       }});
 
@@ -5772,9 +5774,9 @@ def build_full_html(
         var w = Math.max(6, Math.min(100, (Math.abs(pct) / maxAbsPct) * 100));
         var pTxt = (pct >= 0 ? '+' : '') + pct.toFixed(1) + '%';
         var pClr = pct >= 0 ? '#34d399' : '#fb7185';
-        if (lv.k === 'r1') pClr = '#fb7185';
+        if (lv.k === 'r1' || lv.k === 'r2') pClr = '#fb7185';
         else if (lv.k === 'e34') pClr = '#fbbf24';
-        else if (lv.k === 'd1') pClr = '#34d399';
+        else if (lv.k === 'd1' || lv.k === 'd2') pClr = '#34d399';
         var tagH = lv.tag ? ' <span class="rg-lad-tag">' + escH(lv.tag) + '</span>' : '';
         return '<div class="rg-lad-row">'
           + '<div class="rg-lad-name" style="color:' + lv.clr + ';">' + lv.lbl + tagH + '</div>'
@@ -5784,7 +5786,7 @@ def build_full_html(
       }}).join('');
 
       return '<div class="rg-lad-box">'
-        + '<div class="rg-lad-hdr"><span>🧭 FİYAT SEVİYE HARİTASI (YUKARIDAN AŞAĞIYA)</span><span style="font-weight:600;color:#64748b;text-transform:none;">Hedef · R1 · EMA34 · Fiyat · D1 · Stop</span></div>'
+        + '<div class="rg-lad-hdr"><span>🧭 FİYAT SEVİYE HARİTASI (GÜNCEL FİYATA GÖRE % MESAFE)</span><span style="font-weight:600;color:#64748b;text-transform:none;">R2 · Hedef · R1 · EMA34 · Fiyat · D1 · Stop · D2</span></div>'
         + '<div class="rg-lad-list">' + rows + '</div>'
         + '</div>';
     }}

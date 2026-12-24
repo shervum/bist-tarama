@@ -27,6 +27,30 @@ import yfinance as yf
 
 ONS_TO_GRAM = 31.1034768
 
+BIST_TATILLER = {
+    # 2026
+    "2026-01-01",
+    "2026-03-20", "2026-03-21", "2026-03-22",
+    "2026-04-23", "2026-05-01", "2026-05-19",
+    "2026-05-27", "2026-05-28", "2026-05-29", "2026-05-30",
+    "2026-07-15", "2026-08-30", "2026-10-29",
+    # 2027
+    "2027-01-01",
+    "2027-03-09", "2027-03-10", "2027-03-11",
+    "2027-04-23", "2027-05-01",
+    "2027-05-16", "2027-05-17", "2027-05-18", "2027-05-19",
+    "2027-07-15", "2027-08-30", "2027-10-29",
+}
+
+
+def _bist_tatil_mi(tarih) -> bool:
+    return (tarih.weekday() >= 5) or (tarih.strftime("%Y-%m-%d") in BIST_TATILLER)
+
+
+def _tr_lower(txt: str) -> str:
+    """Turkce buyuk 'I'/'İ' harflerini combining-dot uretmeden dogru kucultme."""
+    return str(txt or "").replace("İ", "i").replace("I", "ı").lower()
+
 RSS_KAYNAKLAR = [
     ("Bloomberg HT", "https://www.bloomberght.com/rss"),
     ("TRT Ekonomi", "https://www.trthaber.com/ekonomi_articles.rss"),
@@ -141,8 +165,8 @@ def _baslik_temizle(raw: str, kaynak: str) -> str:
 
 
 def _benzer_mi(a: str, b: str) -> bool:
-    wa = {w for w in re.findall(r"[a-zçğıöşü0-9]{3,}", a.lower())}
-    wb = {w for w in re.findall(r"[a-zçğıöşü0-9]{3,}", b.lower())}
+    wa = {w for w in re.findall(r"[a-zçğıöşü0-9]{3,}", _tr_lower(a))}
+    wb = {w for w in re.findall(r"[a-zçğıöşü0-9]{3,}", _tr_lower(b))}
     if not wa or not wb:
         return False
     ortak = len(wa & wb)
@@ -173,7 +197,7 @@ def haberleri_cek(maks_haber: int = 6) -> tuple:
             link = (l_el.text or "").strip() if l_el is not None else ""
             if len(baslik) < 18 or not link.startswith("http"):
                 continue
-            low = baslik.lower()
+            low = _tr_lower(baslik)
             if any(k in low for k in ILGISIZ_KELIMELER):
                 continue
             makro_mu = any(k in low for k in MAKRO_ANAHTAR_KELIMELER)
@@ -401,7 +425,7 @@ def telegram_gonder(metin: str) -> bool:
                     if deneme == 0:
                         time.sleep(1.5)
                         continue
-                    print(f"[TG] Baglanti hatasi (chat {cid}): {e}")
+                    print(f"[TG] Baglanti hatasi (chat {cid}): {str(e).replace(token, '***')}")
             if not p_ok:
                 cid_ok = False
         if cid_ok:
@@ -413,6 +437,10 @@ def telegram_gonder(metin: str) -> bool:
 
 def main():
     simdi_ist = datetime.now(ZoneInfo("Europe/Istanbul"))
+    force_holiday = os.environ.get("FORCE_HOLIDAY", "").strip().lower() in ("1", "true", "yes")
+    if _bist_tatil_mi(simdi_ist.date()) and not force_holiday:
+        print(f"[TAKVIM] {simdi_ist.strftime('%d.%m.%Y')} BIST tatil/hafta sonu — sabah bulteni atlandi.")
+        return
     print(f"FATHERPRO Sabah Bulteni baslatiliyor ({simdi_ist.strftime('%d.%m.%Y %H:%M')} TRT)...")
 
     veri = piyasa_verilerini_cek()

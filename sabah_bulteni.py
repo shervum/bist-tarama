@@ -112,14 +112,20 @@ def _ticker_son_ve_degisim(ticker: str) -> Optional[dict]:
         son = float(closes.iloc[-1])
         onceki = float(closes.iloc[-2]) if len(closes) >= 2 else son
 
-        # Canli/intraday daha taze fiyat varsa fast_info'dan guncelle
+        # Canli/intraday daha taze fiyat varsa fast_info'dan atomik olarak guncelle (son ve onceki eszamanli olmali)
         try:
             fi = tk.fast_info
             lp = fi["lastPrice"]
             pc = fi["previousClose"]
-            if lp is not None and np.isfinite(float(lp)) and float(lp) > 0:
+            if (
+                lp is not None
+                and pc is not None
+                and np.isfinite(float(lp))
+                and np.isfinite(float(pc))
+                and float(lp) > 0
+                and float(pc) > 0
+            ):
                 son = float(lp)
-            if pc is not None and np.isfinite(float(pc)) and float(pc) > 0:
                 onceki = float(pc)
         except Exception:
             pass
@@ -452,6 +458,10 @@ def main():
 
     makro_haberler, genel_haberler = haberleri_cek(maks_haber=6)
     print(f"Haberler hazir | Makro: {len(makro_haberler)} | Genel: {len(genel_haberler)}")
+
+    if (not any(veri.values())) and (not makro_haberler) and (not genel_haberler):
+        print("[HATA] Ne piyasa verisi ne de haber cekilebildi; bos Telegram mesaji engellendi.")
+        raise SystemExit(1)
 
     metin = mesaj_olustur(veri, makro_haberler, genel_haberler, simdi_ist)
     ok = telegram_gonder(metin)

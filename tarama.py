@@ -617,11 +617,11 @@ def _ilk_tespit_coz(prev_state: dict, new_state: dict, anahtar: str, tr_time: st
 
 def hesapla_destek_direnc(df_d: pd.DataFrame, fiyat: float, atr_d: float = np.nan, extra_levels: list = None) -> dict:
     """
-    Kurumsal Destek & Direnc Motoru (v2):
-    - Son 260 islem gunu (~1 yil) uzerinde gercek yapisal swingler (L=5/R=5 & L=8/R=8)
-    - 55G / 120G / 252G (52H) ana zirve-dip raflari + dinamik seviyeler (EMA34/55/200, ST, Major Pusula)
-    - Guclu-merkezli (drift yapmayan) bolge kumeleme + coklu temas (dokunus >= 4 bar ayri) & S/R donusum (flip) bonusu
-    - Fiyat titremesine karsi dayanikli (anti-flicker) secim: zayif 1-temasli girintiler yerine saglam bolgeler oncelikli
+    Kurumsal Destek & Direnc Motoru (v3.0):
+    - Son 260 islem gunu (~1 yil) uzerinde gercek yapisal swingler (L=5/R=5 & L=8/R=8) + son 15 bara cevik yakin swing (L=3/R=2)
+    - Tekil pencere zirve/dip raflari (252G/52H, 120G, 55G — ayni dip 3 kez agirliklanmaz)
+    - ATR tavanli (volatility-capped) guclu-merkezli bolge kumeleme + yon korumali 52H etiketleme
+    - Testere (chop-through) filtreli gercek donus (rejection) temas sayimi + dinamik seviye temas korumasi
     """
     bos = {"d1": None, "d2": None, "r1": None, "r2": None}
     if df_d is None or df_d.empty or not np.isfinite(fiyat) or fiyat <= 0:
@@ -636,9 +636,12 @@ def hesapla_destek_direnc(df_d: pd.DataFrame, fiyat: float, atr_d: float = np.na
     body_lo = np.minimum(opens, closes)
     n = len(sub)
     atr_eff = float(atr_d) if (np.isfinite(atr_d) and atr_d > 0) else (fiyat * 0.025)
-    wick_esik = max(fiyat * 0.010, atr_eff * 0.35)
+    wick_esik = min(fiyat * 0.025, max(fiyat * 0.010, atr_eff * 0.35))
 
     ham = []  # (fiyat, etiket, agirlik, bar_idx, tur)  tur: 'H'/'L'/'X'/'D'
+    eklenen_hi_idx = set()
+    eklenen_lo_idx = set()
+
     # 1) Yapisal swingler: L=5/R=5 (orta) ve L=8/R=8 (makro) — fitil + belirgin govde kapanis taban/tavani
     if n >= 13:
         for i in range(5, n - 5):
@@ -649,29 +652,56 @@ def hesapla_destek_direnc(df_d: pd.DataFrame, fiyat: float, atr_d: float = np.na
                 if i == 5 or highs[i] > highs[i - 1]:
                     is_maj = (i >= 8 and i < n - 8 and highs[i] >= np.nanmax(highs[i - 8 : i + 9]))
                     ham.append((float(highs[i]), "Yatay", (5.0 if is_maj else 3.0) + yakin_bonus, i, "H"))
+                    eklenen_hi_idx.add(i)
                     if np.isfinite(body_hi[i]) and body_hi[i] > 0 and (highs[i] - body_hi[i]) >= wick_esik:
                         ham.append((float(body_hi[i]), "Gövde", (3.2 if is_maj else 2.4) + yakin_bonus, i, "H"))
             if np.isfinite(lows[i]) and np.isfinite(np.nanmin(lo_w)) and lows[i] <= np.nanmin(lo_w):
                 if i == 5 or lows[i] < lows[i - 1]:
                     is_maj = (i >= 8 and i < n - 8 and lows[i] <= np.nanmin(lows[i - 8 : i + 9]))
                     ham.append((float(lows[i]), "Yatay", (5.0 if is_maj else 3.0) + yakin_bonus, i, "L"))
+                    eklenen_lo_idx.add(i)
                     if np.isfinite(body_lo[i]) and body_lo[i] > 0 and (body_lo[i] - lows[i]) >= wick_esik:
                         ham.append((float(body_lo[i]), "Gövde", (3.2 if is_maj else 2.4) + yakin_bonus, i, "L"))
 
-    # 2) Yapisal pencere zirve / dip raflari (55G, 120G, 252G / 52H)
+    # 1b) Cevik yakin swing katmani (son 15 bar, L=3/R=2): son 1-2 haftadaki gercek donusleri kacirmaz
+    if n >= 8:
+        for i in range(max(3, n - 15), n - 2):
+            hi_w = highs[i - 3 : i + 3]
+            lo_w = lows[i - 3 : i + 3]
+            if i not in eklenen_hi_idx and np.isfinite(highs[i]) and np.isfinite(np.nanmax(hi_w)) and highs[i] >= np.nanmax(hi_w):
+                if highs[i] > highs[i - 1]:
+                    ham.append((float(highs[i]), "Yatay", 2.8, i, "H"))
+                    if np.isfinite(body_hi[i]) and body_hi[i] > 0 and (highs[i] - body_hi[i]) >= wick_esik:
+                        ham.append((float(body_hi[i]), "Gövde", 2.2, i, "H"))
+            if i not in eklenen_lo_idx and np.isfinite(lows[i]) and np.isfinite(np.nanmin(lo_w)) and lows[i] <= np.nanmin(lo_w):
+                if lows[i] < lows[i - 1]:
+                    ham.append((float(lows[i]), "Yatay", 2.8, i, "L"))
+                    if np.isfinite(body_lo[i]) and body_lo[i] > 0 and (body_lo[i] - lows[i]) >= wick_esik:
+                        ham.append((float(body_lo[i]), "Gövde", 2.2, i, "L"))
+
+    # 2) Tekil pencere zirve / dip raflari (en genisten baslar, ayni seviye 3 kez ust uste yazilmaz)
+    tol_dedup = min(fiyat * 0.015, max(fiyat * 0.008, atr_eff * 0.25))
+    eklenen_p_hi = []
+    eklenen_p_lo = []
+    raw_52h_hi = np.nan
+    raw_52h_lo = np.nan
     for pencere, lbl_hi, lbl_lo, w_p in (
-        (55, "Yatay", "Yatay", 2.8),
-        (120, "Yatay", "Yatay", 3.5),
         (252, "52H Zirve", "52H Dip", 4.5),
+        (120, "Yatay", "Yatay", 3.3),
+        (55, "Yatay", "Yatay", 2.6),
     ):
         if n >= min(pencere, 30):
             dilim = sub.iloc[-pencere:] if n >= pencere else sub
             hi_m = float(np.nanmax(dilim["High"].values.astype(float)))
             lo_m = float(np.nanmin(dilim["Low"].values.astype(float)))
-            if np.isfinite(hi_m) and hi_m > 0:
+            if pencere == 252:
+                raw_52h_hi, raw_52h_lo = hi_m, lo_m
+            if np.isfinite(hi_m) and hi_m > 0 and all(abs(hi_m - x) > tol_dedup for x in eklenen_p_hi):
                 ham.append((hi_m, lbl_hi, w_p, n - 1, "X"))
-            if np.isfinite(lo_m) and lo_m > 0:
+                eklenen_p_hi.append(hi_m)
+            if np.isfinite(lo_m) and lo_m > 0 and all(abs(lo_m - x) > tol_dedup for x in eklenen_p_lo):
                 ham.append((lo_m, lbl_lo, w_p, n - 1, "X"))
+                eklenen_p_lo.append(lo_m)
 
     # 3) Dinamik yapisal seviyeler (EMA34/55/200, Supertrend, Major Pusula vb.)
     if extra_levels:
@@ -682,10 +712,10 @@ def hesapla_destek_direnc(df_d: pd.DataFrame, fiyat: float, atr_d: float = np.na
     if not ham:
         return bos
 
-    # 4) Guclu-merkezli (anchored) bolge kumeleme — zincirleme kaymayi onler
-    tol = max(fiyat * 0.012, atr_eff * 0.55)
+    # 4) ATR tavanli guclu-merkezli (anchored) bolge kumeleme — zincirleme kaymayi onler
+    tol = min(fiyat * 0.030, max(fiyat * 0.012, atr_eff * 0.45))
     ham_sirali = sorted(ham, key=lambda x: x[2], reverse=True)
-    kumeler = []  # {"anchor", "sum_pw", "sum_w", "top_lbl", "top_w", "yatay_w", "din_lbl", "din_w", "dokunus_idx", "has_res", "has_sup"}
+    kumeler = []
     for p, lbl, w, bidx, tur in ham_sirali:
         eslesen = None
         for km in kumeler:
@@ -722,7 +752,7 @@ def hesapla_destek_direnc(df_d: pd.DataFrame, fiyat: float, atr_d: float = np.na
             if tur == "L":
                 eslesen["has_sup"] = True
 
-    # 5) Gercek coklu temas (touch) & S/R donusum (flip) skorlamasi (son 260 gun)
+    # 5) Gercek donus (rejection) bazli temas & S/R donusum (flip) skorlamasi (testere barlari elenir)
     bolgeler = []
     zone_band = tol * 0.65
     for km in kumeler:
@@ -734,51 +764,71 @@ def hesapla_destek_direnc(df_d: pd.DataFrame, fiyat: float, atr_d: float = np.na
         son_temas = -10
         res_temas = 0
         sup_temas = 0
-        for i in range(n):
-            hi_i, lo_i, cl_i = highs[i], lows[i], closes[i]
-            bh_i, bl_i = body_hi[i], body_lo[i]
-            if not (np.isfinite(hi_i) and np.isfinite(lo_i) and np.isfinite(cl_i)):
-                continue
-            dokundu = (
-                (alt_b <= hi_i <= ust_b)
-                or (alt_b <= lo_i <= ust_b)
-                or (np.isfinite(bh_i) and alt_b <= bh_i <= ust_b)
-                or (np.isfinite(bl_i) and alt_b <= bl_i <= ust_b)
-            )
-            if dokundu and (i - son_temas) >= 4:
-                dokunus += 1
-                son_temas = i
-                if cl_i <= ust_b and hi_i >= alt_b and (hi_i - cl_i) >= (cl_i - lo_i):
-                    res_temas += 1
-                else:
-                    sup_temas += 1
+        # Dinamik saf kumeler icin gecmis 260 gunluk yatay temas sayilmaz (EMA34 · 10x hatasini onler)
+        yatay_kume = km["yatay_w"] >= 2.0
+        if yatay_kume:
+            for i in range(n):
+                op_i, hi_i, lo_i, cl_i = opens[i], highs[i], lows[i], closes[i]
+                if not (np.isfinite(op_i) and np.isfinite(hi_i) and np.isfinite(lo_i) and np.isfinite(cl_i)):
+                    continue
+                # Testere / delip gecis mumu: bandin bir yanindan girip diger yanindan kapanan veya tam ortadan dograyan bar
+                delip_gecti = (
+                    (op_i < alt_b and cl_i > ust_b)
+                    or (op_i > ust_b and cl_i < alt_b)
+                    or (lo_i < alt_b and hi_i > ust_b and alt_b < cl_i < ust_b)
+                )
+                if delip_gecti:
+                    continue
+                # Direnc reddi: yukari dokunup bant ustunde kapanamama
+                res_hit = (hi_i >= alt_b) and (cl_i <= ust_b) and (op_i <= ust_b)
+                # Destek tepkisi: asagi dokunup bant altinda kapanamama
+                sup_hit = (lo_i <= ust_b) and (cl_i >= alt_b) and (op_i >= alt_b)
+                if (res_hit or sup_hit) and (i - son_temas) >= 4:
+                    dokunus += 1
+                    son_temas = i
+                    if res_hit and (hi_i - cl_i) >= (cl_i - lo_i):
+                        res_temas += 1
+                    elif sup_hit:
+                        sup_temas += 1
 
         flip_bonus = 2.0 if ((km["has_res"] and km["has_sup"]) or (res_temas >= 1 and sup_temas >= 1)) else 0.0
         toplam_skor = km["sum_w"] + min(dokunus, 8) * 1.15 + flip_bonus
 
-        # Etiket secimi: guclu yatay/govde bolgeler her zaman oncelikli; temas sayisini ekle
-        if km["top_lbl"] in ("52H Zirve", "52H Dip"):
-            ana_lbl = f"{km['top_lbl']} · {dokunus}x" if dokunus >= 2 else km["top_lbl"]
-        elif km["top_lbl"] == "Gövde" and km["yatay_w"] >= km["din_w"]:
+        # Etiket secimi: yon korumali 52H + drift kontrolu + dinamik kumede temas sayisi yok
+        top_lbl = km["top_lbl"]
+        if top_lbl == "52H Dip":
+            if not np.isfinite(raw_52h_lo) or raw_52h_lo <= 0 or abs(merkez - raw_52h_lo) / raw_52h_lo > 0.015:
+                top_lbl = "Yatay"
+            elif merkez > fiyat:
+                top_lbl = "Kırılan 52H Dip"
+        elif top_lbl == "52H Zirve":
+            if not np.isfinite(raw_52h_hi) or raw_52h_hi <= 0 or abs(merkez - raw_52h_hi) / raw_52h_hi > 0.015:
+                top_lbl = "Yatay"
+            elif merkez < fiyat:
+                top_lbl = "Aşılan 52H Zirve"
+
+        if top_lbl in ("52H Zirve", "52H Dip", "Kırılan 52H Dip", "Aşılan 52H Zirve"):
+            ana_lbl = f"{top_lbl} · {dokunus}x" if dokunus >= 2 else top_lbl
+        elif top_lbl == "Gövde" and km["yatay_w"] >= km["din_w"]:
             ana_lbl = f"Gövde · {dokunus}x" if dokunus >= 2 else "Gövde"
-        elif km["yatay_w"] >= 3.0 and (km["yatay_w"] >= km["din_w"] or dokunus >= 2):
+        elif km["yatay_w"] >= 2.6 and (km["yatay_w"] >= km["din_w"] or dokunus >= 2):
             ana_lbl = f"Yatay · {dokunus}x" if dokunus >= 2 else "Yatay"
         elif km["din_lbl"]:
-            ana_lbl = f"{km['din_lbl']} · {dokunus}x" if dokunus >= 3 else km["din_lbl"]
+            ana_lbl = km["din_lbl"]
         else:
             ana_lbl = f"Yatay · {dokunus}x" if dokunus >= 2 else "Yatay"
 
         bolgeler.append((merkez, ana_lbl, toplam_skor, dokunus))
 
-    min_gap_0 = max(fiyat * 0.010, atr_eff * 0.35)
-    min_gap_12 = max(fiyat * 0.025, atr_eff * 0.90)
+    min_gap_0 = min(fiyat * 0.022, max(fiyat * 0.008, atr_eff * 0.30))
+    min_gap_12 = min(fiyat * 0.055, max(fiyat * 0.022, atr_eff * 0.75))
 
     def _saglam_sec(adaylar, yon_asagi: bool):
         """En yakindan baslar; cok yakin ama zayif 1-temasli bolgeler yerine hemen arkasindaki guclu bolgeyi tercih eder."""
         if not adaylar:
             return []
         sirali = sorted(adaylar, key=lambda x: x[0], reverse=yon_asagi)
-        guclu = [b for b in sirali if b[3] >= 2 or b[2] >= 6.0]
+        guclu = [b for b in sirali if b[3] >= 2 or b[2] >= 5.2]
         havuz = guclu if len(guclu) >= 2 else sirali
         sec = []
         for b in havuz:
@@ -3291,13 +3341,17 @@ def _pro_v5_tek_hisse_analiz(
         if erken_veto is None and uzak_nedenler:
             erken_veto = ("uzaklik", f"⏳ Gitmiş / Pullback Bekle ({' · '.join(uzak_nedenler[:2])})")
 
-        # --- MAJÖR PUSULA (proFATHER v2: 55G Donchian Orta Çizgi) ---
+        # --- MAJÖR PUSULA (proFATHER v2: 55G Donchian Orta Çizgi) & 52H BANT ---
         mp_dilim = d.iloc[-55:] if len(d) >= 55 else d
         mp_h55 = float(np.nanmax(mp_dilim["High"].values.astype(float)))
         mp_l55 = float(np.nanmin(mp_dilim["Low"].values.astype(float)))
         major_pusula = round((mp_h55 + mp_l55) / 2.0, 2) if (np.isfinite(mp_h55) and np.isfinite(mp_l55) and mp_h55 > 0) else np.nan
 
-        # Destek / Direnc motoru (stop tamponu ve R1 boslugu icin once hesaplanir)
+        dilim_52h = d.iloc[-252:] if len(d) >= 252 else d
+        h52_val = float(np.nanmax(dilim_52h["High"].values.astype(float))) if not dilim_52h.empty else np.nan
+        l52_val = float(np.nanmin(dilim_52h["Low"].values.astype(float))) if not dilim_52h.empty else np.nan
+
+        # Destek / Direnc motoru (yapisal stop ve R1/R2 hedefleri icin once hesaplanir)
         sr_top5 = hesapla_destek_direnc(
             d,
             fiyat_canli,
@@ -3311,66 +3365,7 @@ def _pro_v5_tek_hisse_analiz(
             ],
         )
 
-        # 60 Günlük Ana Direnç, EMA200 Duvarı & ATR Bazlı Stop / Hedef / R:R
-        st4_al = st4_dir == 1
-        st4_yeni_al = (st4_dir == 1) and (prev_st4_dir == -1)
-        std_al = std_dir == 1
-
-        if np.isfinite(atr_d) and atr_d > 0:
-            stop_atr = fiyat_canli - 1.5 * atr_d
-            destek_havuzu = [t3_4, e34_4, e34_d, m["son5_low"]]
-            if st4_al and np.isfinite(st4_val):
-                destek_havuzu.append(st4_val)
-            if std_al and np.isfinite(std_val):
-                destek_havuzu.append(std_val)
-            destekler = [x for x in destek_havuzu if np.isfinite(x) and stop_atr * 0.96 <= x < fiyat_canli * 0.99]
-            stop_fiyat = max(destekler) if destekler else stop_atr
-            stop_fiyat = max(0.01, min(stop_fiyat, fiyat_canli * 0.985))
-            hedef_atr = fiyat_canli + 2.5 * atr_d
-        else:
-            stop_fiyat = max(0.01, min(m["son5_low"], fiyat_canli * 0.985))
-            hedef_atr = fiyat_canli * 1.08
-
-        # Stop avi korumasi: Stop D1 desteginin tam ustunde/cok yakinindaysa (<=%0.45) D1'in 0.25 ATR altina cek
-        d1_ref = sr_top5.get("d1")
-        if isinstance(d1_ref, dict) and d1_ref.get("fiyat") is not None and fiyat_canli > 0:
-            d1_f = float(d1_ref["fiyat"])
-            if 0 < d1_f < fiyat_canli and stop_fiyat >= d1_f and ((stop_fiyat - d1_f) / fiyat_canli * 100.0) <= 0.45:
-                tampon = max(0.01, min(0.25 * atr_d, d1_f * 0.012)) if (np.isfinite(atr_d) and atr_d > 0) else max(0.01, d1_f * 0.008)
-                yeni_stop = round(max(0.01, d1_f - tampon), 2)
-                if yeni_stop < d1_f and ((fiyat_canli - yeni_stop) / fiyat_canli) <= 0.12:
-                    stop_fiyat = yeni_stop
-
-        # Son 60 gün tepe direnci (bugün hariç son 60 gün)
-        d_60 = d["High"].iloc[-61:-1] if len(d) >= 62 else d["High"].iloc[:-1]
-        direnc_60g = float(d_60.max()) if not d_60.empty else 0.0
-        direnc_mesafe_pct = ((direnc_60g - fiyat_canli) / fiyat_canli * 100.0) if (direnc_60g > fiyat_canli and fiyat_canli > 0) else 99.0
-
-        # Önünde yakın 60G duvarı veya yakın EMA200 duvarı varsa gerçekçi 1. hedef sınırlanır
-        hedef_fiyat = min(hedef_atr, direnc_60g) if (direnc_60g > fiyat_canli) else hedef_atr
-        e200_duvar_pct = ((e200_d - fiyat_canli) / fiyat_canli * 100.0) if (np.isfinite(e200_d) and e200_d > fiyat_canli) else 99.0
-        e200_duvar_yakin = 0.0 < e200_duvar_pct <= 3.0
-        if e200_duvar_yakin:
-            hedef_fiyat = min(hedef_fiyat, e200_d)
-
-        stop_fiyat = round(stop_fiyat, 2)
-        hedef_fiyat = round(hedef_fiyat, 2)
-        stop_yuzde = (stop_fiyat - fiyat_canli) / fiyat_canli * 100.0 if fiyat_canli > 0 else 0.0
-        hedef_yuzde = (hedef_fiyat - fiyat_canli) / fiyat_canli * 100.0 if fiyat_canli > 0 else 0.0
-        risk_tl = max(fiyat_canli - stop_fiyat, 0.01)
-        risk_atr = (risk_tl / atr_d) if (np.isfinite(atr_d) and atr_d > 0) else 0.0
-        rr_orani = round((hedef_fiyat - fiyat_canli) / risk_tl, 2)
-
-        # --- VETO 2: YAKIN 60G DUVAR DİRENCİ VEYA GENEL MİNİMUM R:R (< 1.35R) ---
-        if erken_veto is None and ((direnc_mesafe_pct < 2.0 and rr_orani < 1.5) or (rr_orani < 1.35)):
-            v2_sebep = (
-                f"🧱 60G Direnç (+%{direnc_mesafe_pct:.1f} · {rr_orani:.1f}R)"
-                if (direnc_mesafe_pct < 2.0 and rr_orani < 1.5)
-                else f"⚖️ Düşük R:R ({rr_orani:.1f}R<1.35R)"
-            )
-            erken_veto = ("direnc", v2_sebep)
-
-        # --- HAFTALIK (1H) ANALİZ ---
+        # --- HAFTALIK (1H) ANALİZ (Ana trend ve hedef kademesi icin once hesaplanir) ---
         df_w = d[["Open", "High", "Low", "Close"]].resample("W-FRI").agg({
             "Open": "first", "High": "max", "Low": "min", "Close": "last",
         }).dropna()
@@ -3387,6 +3382,88 @@ def _pro_v5_tek_hisse_analiz(
                 w_t3_yesil = w_t3_val > w_pt3
                 w_t3_ustunde = w_c > w_t3_val
                 w_durum = "T3 AL ✓" if (w_t3_yesil and w_t3_ustunde) else ("DÖNÜŞTE" if (w_t3_yesil or w_t3_ustunde) else "T3 SAT ✗")
+
+        # 60 Günlük Ana Direnç, EMA200 Duvarı & Yapısal Stop / Kademeli Hedef (T1/T2) / R:R
+        st4_al = st4_dir == 1
+        st4_yeni_al = (st4_dir == 1) and (prev_st4_dir == -1)
+        std_al = std_dir == 1
+        d_e200_ok_pre = bool(np.isfinite(e200_d) and (fiyat_canli > e200_d))
+        ana_trend_guclu = bool(d_e200_ok_pre and w_t3_yesil and w_t3_ustunde)
+
+        atr_safe = float(atr_d) if (np.isfinite(atr_d) and atr_d > 0) else (fiyat_canli * 0.025)
+        min_stop_dist = max(0.80 * atr_safe, fiyat_canli * 0.020)
+        max_stop_dist = min(fiyat_canli * 0.10, max(2.2 * atr_safe, fiyat_canli * 0.065))
+
+        d1_ref = sr_top5.get("d1")
+        d1_f = float(d1_ref["fiyat"]) if (isinstance(d1_ref, dict) and d1_ref.get("fiyat") is not None) else np.nan
+        d1_mesafe_pct = ((fiyat_canli - d1_f) / fiyat_canli * 100.0) if (np.isfinite(d1_f) and 0 < d1_f < fiyat_canli) else 99.0
+
+        # Yapısal Stop: D1 makul mesafedeyse (0.8%–6.5% veya <= 1.8 ATR) stop D1'in 0.25 ATR altina yerlesir
+        if np.isfinite(d1_f) and 0 < d1_f < fiyat_canli and (d1_mesafe_pct <= 6.5 or (fiyat_canli - d1_f) <= 1.8 * atr_safe):
+            tampon = max(0.01, min(0.25 * atr_safe, d1_f * 0.015), d1_f * 0.006)
+            stop_fiyat = d1_f - tampon
+            if (fiyat_canli - stop_fiyat) < min_stop_dist:
+                stop_fiyat = fiyat_canli - min_stop_dist
+            if (fiyat_canli - stop_fiyat) > max_stop_dist:
+                stop_fiyat = min(d1_f - 0.01, fiyat_canli - max_stop_dist)
+        else:
+            # D1 cok uzaksa (bosluk/tarihi dip): ATR bazli + son5_low tamponlu, ama asla min_stop_dist'ten dar degil
+            stop_atr = fiyat_canli - 1.5 * atr_safe
+            son5_tampon = (m["son5_low"] - 0.20 * atr_safe) if (np.isfinite(m["son5_low"]) and m["son5_low"] > 0) else stop_atr
+            stop_fiyat = max(stop_atr, min(son5_tampon, fiyat_canli - min_stop_dist))
+            stop_fiyat = min(stop_fiyat, fiyat_canli - min_stop_dist)
+
+        stop_fiyat = max(0.01, stop_fiyat)
+        hedef_atr = fiyat_canli + 2.5 * atr_safe
+
+        # Son 60 gün tepe direnci (bugün hariç son 60 gün)
+        d_60 = d["High"].iloc[-61:-1] if len(d) >= 62 else d["High"].iloc[:-1]
+        direnc_60g = float(d_60.max()) if not d_60.empty else 0.0
+        direnc_mesafe_pct = ((direnc_60g - fiyat_canli) / fiyat_canli * 100.0) if (direnc_60g > fiyat_canli and fiyat_canli > 0) else 99.0
+
+        r1_ref = sr_top5.get("r1")
+        r2_ref = sr_top5.get("r2")
+        r1_f = float(r1_ref["fiyat"]) if (isinstance(r1_ref, dict) and r1_ref.get("fiyat") is not None) else np.nan
+        r2_f = float(r2_ref["fiyat"]) if (isinstance(r2_ref, dict) and r2_ref.get("fiyat") is not None) else np.nan
+        r1_mesafe_ok = np.isfinite(r1_f) and r1_f >= fiyat_canli + max(0.8 * atr_safe, fiyat_canli * 0.025)
+        breakout_esiginde = bool(ana_trend_guclu and 0.0 < direnc_mesafe_pct <= 2.5)
+
+        # Kademeli Hedef (T1 ilk kar al, Hedef/T2 ana hedef — R1/R2 duvarlarina saygili)
+        t1_fiyat = round(r1_f * 0.995, 2) if r1_mesafe_ok else None
+        if breakout_esiginde:
+            # Guclu ana trendde 60G zirve kirilim esiginde: hedefi 60G zirveye kilitleyip yapay 1.0R vetosu verme
+            hedef_fiyat = min(hedef_atr, r2_f * 0.995) if (np.isfinite(r2_f) and r2_f > fiyat_canli * 1.03) else hedef_atr
+        else:
+            hedef_fiyat = min(hedef_atr, direnc_60g) if (direnc_60g > fiyat_canli) else hedef_atr
+            if np.isfinite(r2_f) and r2_f > fiyat_canli * 1.015:
+                hedef_fiyat = min(hedef_fiyat, r2_f * 0.995)
+            # Zayif ana trendde (EMA200 alti veya 1H T3 SAT): iki direnci asacagini varsayma, ilk makul R1 onune cek
+            if (not ana_trend_guclu) and r1_mesafe_ok:
+                hedef_fiyat = min(hedef_fiyat, r1_f * 0.995)
+
+        e200_duvar_pct = ((e200_d - fiyat_canli) / fiyat_canli * 100.0) if (np.isfinite(e200_d) and e200_d > fiyat_canli) else 99.0
+        e200_duvar_yakin = 0.0 < e200_duvar_pct <= 3.0
+        if e200_duvar_yakin:
+            hedef_fiyat = min(hedef_fiyat, e200_d)
+
+        stop_fiyat = round(stop_fiyat, 2)
+        hedef_fiyat = round(hedef_fiyat, 2)
+        if t1_fiyat is not None and (t1_fiyat >= hedef_fiyat * 0.985 or t1_fiyat <= fiyat_canli * 1.015):
+            t1_fiyat = None
+        stop_yuzde = (stop_fiyat - fiyat_canli) / fiyat_canli * 100.0 if fiyat_canli > 0 else 0.0
+        hedef_yuzde = (hedef_fiyat - fiyat_canli) / fiyat_canli * 100.0 if fiyat_canli > 0 else 0.0
+        risk_tl = max(fiyat_canli - stop_fiyat, 0.01)
+        risk_atr = (risk_tl / atr_d) if (np.isfinite(atr_d) and atr_d > 0) else 0.0
+        rr_orani = round((hedef_fiyat - fiyat_canli) / risk_tl, 2)
+
+        # --- VETO 2: YAKIN 60G DUVAR DİRENCİ VEYA GENEL MİNİMUM R:R (< 1.35R) ---
+        if erken_veto is None and (((not breakout_esiginde) and direnc_mesafe_pct < 2.0 and rr_orani < 1.5) or (rr_orani < 1.35)):
+            v2_sebep = (
+                f"🧱 60G Direnç (+%{direnc_mesafe_pct:.1f} · {rr_orani:.1f}R)"
+                if ((not breakout_esiginde) and direnc_mesafe_pct < 2.0 and rr_orani < 1.5)
+                else f"⚖️ Düşük R:R ({rr_orani:.1f}R<1.35R)"
+            )
+            erken_veto = ("direnc", v2_sebep)
 
         # --- TAZELİK (BAR YAŞI), RETEST & VCP (VOLATİLİTE DARALMASI) ---
         above_e34_arr = (d["Close"].values > d["EMA34"].values)
@@ -3445,6 +3522,8 @@ def _pro_v5_tek_hisse_analiz(
 
         if r1_info and r1_pct <= 2.0:
             uyarilar.append(f"Yakın R1 direnci ({r1_info['fiyat']:.2f} · +{r1_pct:.1f}%)")
+        if breakout_esiginde:
+            uyarilar.append(f"60G Zirve kırılım eşiğinde ({direnc_60g:.2f} · +{direnc_mesafe_pct:.1f}%)")
 
         # === SÜTUN 1: TREND & YAPI (max 30 · sıfır bedava puan) ===
         d_e200_ok = np.isfinite(e200_d) and (fiyat_canli > e200_d)
@@ -3734,9 +3813,14 @@ def _pro_v5_tek_hisse_analiz(
         else:
             setup_tip = "🚀 TREND DEVAMI"
 
-        destek_taban = max([v for v in (e34_d, t3_d) if np.isfinite(v) and v > 0 and v <= fiyat_canli], default=fiyat_canli * 0.97)
+        taban_adaylar = [v for v in (e34_d, t3_d) if np.isfinite(v) and v > 0 and v <= fiyat_canli]
+        if np.isfinite(d1_f) and stop_fiyat < d1_f <= fiyat_canli:
+            taban_adaylar.append(d1_f)
+        destek_taban = max(taban_adaylar, default=fiyat_canli * 0.97)
+        if np.isfinite(d1_f) and stop_fiyat < d1_f <= fiyat_canli and destek_taban < d1_f:
+            destek_taban = d1_f
         alim_alt = round(max(stop_fiyat * 1.005, destek_taban), 2)
-        alim_ust = round(min(fiyat_canli, max(alim_alt * 1.015, destek_taban * 1.035)), 2)
+        alim_ust = round(min(fiyat_canli, max(alim_alt * 1.015, destek_taban * 1.030)), 2)
         if alim_alt > alim_ust:
             alim_alt = round(max(stop_fiyat * 1.005, min(destek_taban, fiyat_canli * 0.985)), 2)
             alim_ust = round(max(alim_alt, fiyat_canli), 2)
@@ -3827,8 +3911,11 @@ def _pro_v5_tek_hisse_analiz(
             "STOP_YUZDE": round(stop_yuzde, 2),
             "HEDEF_FIYAT": round(hedef_fiyat, 2),
             "HEDEF_YUZDE": round(hedef_yuzde, 2),
+            "T1_FIYAT": t1_fiyat,
             "RR": round(rr_orani, 1),
             "MAJOR_PUSULA": major_pusula if np.isfinite(major_pusula) else None,
+            "H52_VAL": round(h52_val, 2) if np.isfinite(h52_val) else None,
+            "L52_VAL": round(l52_val, 2) if np.isfinite(l52_val) else None,
             "SR": sr_top5,
             "OZET_STR": ozet_str,
             "ARTILAR": artilar[:5],
@@ -4348,7 +4435,12 @@ def tum_bist_analiz_json_olustur(
             "gp": _temiz_sayi(kayit.get("GUNLUK_PCT"), 2),
             "e34p": _temiz_sayi(kayit["E34_UZAK_PCT"], 2),
             "e34v": _temiz_sayi(kayit["D_E34_VAL"], 2),
+            "e200v": _temiz_sayi(kayit.get("_D_E200_VAL"), 2),
+            "wt3v": _temiz_sayi(kayit.get("_W_T3_VAL"), 2),
             "mp": _temiz_sayi(kayit.get("MAJOR_PUSULA"), 2),
+            "h52": _temiz_sayi(kayit.get("H52_VAL"), 2),
+            "l52": _temiz_sayi(kayit.get("L52_VAL"), 2),
+            "t1": _temiz_sayi(kayit.get("T1_FIYAT"), 2),
             "e34d": str(kayit["D_E34_DURUM"]),
             "e200": str(kayit["D_E200_TAG"]),
             "w": str(kayit["W_DURUM"]),
@@ -5483,21 +5575,32 @@ def build_full_html(
       background: linear-gradient(180deg, rgba(13, 18, 30, 0.95) 0%, rgba(8, 11, 18, 0.98) 100%);
       border: 1px solid var(--border); border-radius: 13px; padding: 10px 13px; margin-bottom: 12px;
     }}
-    .rg-lad-hdr {{ display: flex; justify-content: space-between; align-items: center; font-size: 10.5px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: #94a3b8; margin-bottom: 7px; }}
+    .rg-lad-hdr {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 10.5px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: #94a3b8; margin-bottom: 7px; }}
+    .rg-lad-52 {{ display: inline-flex; align-items: center; gap: 6px; font-family: "JetBrains Mono", monospace; font-size: 10px; font-weight: 600; color: #94a3b8; text-transform: none; letter-spacing: 0; }}
+    .rg-lad-52-tr {{ position: relative; width: 64px; height: 5px; border-radius: 99px; background: linear-gradient(90deg, rgba(244,63,94,.45), rgba(245,158,11,.45), rgba(16,185,129,.55)); }}
+    .rg-lad-52-dot {{ position: absolute; top: 50%; width: 8px; height: 8px; border-radius: 50%; background: #fff; border: 1.5px solid #0b0f18; transform: translate(-50%, -50%); box-shadow: 0 0 6px rgba(255,255,255,.7); }}
+    .rg-lad-note {{ font-size: 11.5px; font-weight: 600; padding: 5.5px 9px; border-radius: 8px; margin-bottom: 7px; border: 1px solid var(--border); background: rgba(255,255,255,.03); color: #cbd5e1; }}
+    .rg-lad-note.warn {{ border-color: rgba(245,158,11,.35); background: rgba(245,158,11,.08); color: #fcd34d; }}
+    .rg-lad-note.ok {{ border-color: rgba(16,185,129,.35); background: rgba(16,185,129,.08); color: #6ee7b7; }}
+    .rg-lad-note.info {{ border-color: rgba(56,189,248,.32); background: rgba(56,189,248,.08); color: #7dd3fc; }}
     .rg-lad-list {{ display: flex; flex-direction: column; gap: 4px; }}
     .rg-lad-row {{
-      display: grid; grid-template-columns: 145px 1fr 135px; align-items: center; gap: 10px;
+      display: grid; grid-template-columns: 185px 1fr 142px; align-items: center; gap: 10px;
       padding: 5px 10px; border-radius: 8px; background: rgba(255,255,255,.022); border: 1px solid rgba(255,255,255,.04);
       font-size: 12px;
     }}
-    @media (max-width: 560px) {{ .rg-lad-row {{ grid-template-columns: 118px 1fr 112px; gap: 6px; padding: 5px 8px; font-size: 11.5px; }} }}
+    .rg-lad-row.above {{ border-left: 2px solid rgba(244,63,94,.35); }}
+    .rg-lad-row.below {{ border-left: 2px solid rgba(16,185,129,.35); }}
+    .rg-lad-row.conf {{ background: rgba(168,85,247,.07); border-color: rgba(168,85,247,.28); }}
+    .rg-lad-row.band {{ background: rgba(16,185,129,.07); border-color: rgba(16,185,129,.30); }}
+    @media (max-width: 560px) {{ .rg-lad-row {{ grid-template-columns: 132px 1fr 118px; gap: 6px; padding: 5px 8px; font-size: 11px; }} }}
     .rg-lad-row.now {{
       background: linear-gradient(90deg, rgba(34,211,238,.14) 0%, rgba(16,185,129,.08) 100%);
       border-color: rgba(34,211,238,.42); box-shadow: 0 0 14px rgba(34,211,238,.10);
       padding: 6.5px 10px;
     }}
-    .rg-lad-name {{ display: flex; align-items: center; gap: 6px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
-    .rg-lad-tag {{ font-size: 9.5px; font-weight: 600; color: #64748b; background: rgba(255,255,255,.04); padding: 1px 5px; border-radius: 4px; }}
+    .rg-lad-name {{ display: flex; align-items: center; gap: 5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+    .rg-lad-tag {{ font-size: 9.5px; font-weight: 600; color: #94a3b8; background: rgba(255,255,255,.06); padding: 1px 5px; border-radius: 4px; flex-shrink: 0; }}
     .rg-lad-bar {{ height: 5px; border-radius: 99px; background: rgba(255,255,255,.05); overflow: hidden; }}
     .rg-lad-fill {{ height: 100%; border-radius: 99px; opacity: 0.85; }}
     .rg-lad-val {{ text-align: right; font-family: "JetBrains Mono", monospace; font-weight: 700; white-space: nowrap; }}
@@ -5880,35 +5983,133 @@ def build_full_html(
       if (it.f == null || Number(it.f) <= 0) return '';
       var f = Number(it.f);
       var sr = it.sr || {{}};
-      var lvls = [];
-      if (sr.r2 && sr.r2.f != null) lvls.push({{ k: 'r2', lbl: '🔴 R2 Direnç', p: Number(sr.r2.f), clr: '#f43f5e', tag: sr.r2.k || '' }});
-      if (it.hp != null) lvls.push({{ k: 'tgt', lbl: '🎯 Hedef', p: Number(it.hp), clr: '#34d399', tag: (it.rr != null ? it.rr + 'R' : '') }});
-      if (sr.r1 && sr.r1.f != null) lvls.push({{ k: 'r1', lbl: '🔴 R1 Direnç', p: Number(sr.r1.f), clr: '#fb7185', tag: sr.r1.k || '' }});
-      if (it.e34v != null) lvls.push({{ k: 'e34', lbl: '📊 1G EMA34', p: Number(it.e34v), clr: '#fbbf24', tag: '' }});
+      var raw = [];
+      var fixed = [];
+
+      if (sr.r2 && sr.r2.f != null) raw.push({{ k: 'r2', ic: '🔴', nm: 'R2 Direnç', sn: 'R2', p: Number(sr.r2.f), clr: '#f43f5e', tag: sr.r2.k || '' }});
+      if (it.hp != null) raw.push({{ k: 'tgt', ic: '🎯', nm: (it.t1 != null ? 'Ana Hedef' : 'Hedef'), sn: 'Hedef', p: Number(it.hp), clr: '#34d399', tag: (it.rr != null ? it.rr + 'R' : '') }});
+      if (it.t1 != null) raw.push({{ k: 't1', ic: '🎯', nm: 'T1 Kâr Al', sn: 'T1', p: Number(it.t1), clr: '#6ee7b7', tag: 'İlk Hedef' }});
+      if (sr.r1 && sr.r1.f != null) raw.push({{ k: 'r1', ic: '🔴', nm: 'R1 Direnç', sn: 'R1', p: Number(sr.r1.f), clr: '#fb7185', tag: sr.r1.k || '' }});
+      if (it.e200v != null && Number(it.e200v) > 0) {{
+        var e2v = Number(it.e200v);
+        var e2ap = Math.abs((e2v - f) / f * 100);
+        var e2Tag = (e2v > f ? 'Direnç' : 'Destek') + (e2ap > 20 ? ' · Uzak' : '');
+        raw.push({{ k: 'e200', ic: '🏛️', nm: '1G EMA200', sn: 'EMA200', p: e2v, clr: '#c084fc', tag: e2Tag }});
+      }}
+      if (it.wt3v != null && Number(it.wt3v) > 0) {{
+        var wv = Number(it.wt3v);
+        var wTag = (it.w && it.w.indexOf('AL') >= 0) ? '1H AL' : ((it.w && it.w.indexOf('DÖNÜŞ') >= 0) ? 'Dönüş' : '1H SAT');
+        raw.push({{ k: 'wt3', ic: '🗓️', nm: 'Haftalık T3', sn: '1H T3', p: wv, clr: '#38bdf8', tag: wTag }});
+      }}
+      if (it.e34v != null && Number(it.e34v) > 0) raw.push({{ k: 'e34', ic: '📊', nm: '1G EMA34', sn: 'EMA34', p: Number(it.e34v), clr: '#fbbf24', tag: '' }});
       if (it.mp != null && Number(it.mp) > 0) {{
         var mpV = Number(it.mp);
         var mpTag = mpV > f ? 'Direnç' : (mpV < f ? 'Destek' : 'Denge');
         var mpClr = mpV > f ? '#fb923c' : (mpV < f ? '#2dd4bf' : '#fbbf24');
-        lvls.push({{ k: 'mp', lbl: '🧭 Majör Pusula', p: mpV, clr: mpClr, tag: mpTag }});
+        raw.push({{ k: 'mp', ic: '🧭', nm: 'Majör Pusula', sn: 'Pusula', p: mpV, clr: mpClr, tag: mpTag }});
       }}
-      lvls.push({{ k: 'now', lbl: '⚡ GÜNCEL FİYAT', p: f, clr: '#22d3ee', tag: '' }});
-      if (sr.d1 && sr.d1.f != null) lvls.push({{ k: 'd1', lbl: '🟢 D1 Destek', p: Number(sr.d1.f), clr: '#34d399', tag: sr.d1.k || '' }});
-      if (it.sp != null) lvls.push({{ k: 'sp', lbl: '🛡️ Stop', p: Number(it.sp), clr: '#f87171', tag: '' }});
-      if (sr.d2 && sr.d2.f != null) lvls.push({{ k: 'd2', lbl: '🟢 D2 Destek', p: Number(sr.d2.f), clr: '#10b981', tag: sr.d2.k || '' }});
+      if (sr.d1 && sr.d1.f != null) raw.push({{ k: 'd1', ic: '🟢', nm: 'D1 Destek', sn: 'D1', p: Number(sr.d1.f), clr: '#34d399', tag: sr.d1.k || '' }});
+      if (sr.d2 && sr.d2.f != null) raw.push({{ k: 'd2', ic: '🟢', nm: 'D2 Destek', sn: 'D2', p: Number(sr.d2.f), clr: '#10b981', tag: sr.d2.k || '' }});
+
+      // Sabit (birleştirilmeyen) satırlar: Güncel Fiyat, Stop, İdeal Alım Bandı
+      fixed.push({{ k: 'now', lbl: '⚡ GÜNCEL FİYAT', p: f, pMin: f, pMax: f, clr: '#22d3ee', tag: '', conf: false }});
+      if (it.sp != null && Number(it.sp) > 0) {{
+        var spV = Number(it.sp);
+        fixed.push({{ k: 'sp', lbl: '🛡️ Stop', p: spV, pMin: spV, pMax: spV, clr: '#f87171', tag: '', conf: false }});
+      }}
+      if (it.aa != null && it.au != null && Number(it.au) >= Number(it.aa) && Number(it.aa) > 0) {{
+        var aaV = Number(it.aa), auV = Number(it.au);
+        var midB = (aaV + auV) / 2;
+        fixed.push({{ k: 'band', lbl: '🟩 İdeal Alım', p: midB, pMin: aaV, pMax: auV, clr: '#34d399', tag: 'Emir Bandı', conf: false }});
+      }}
+
+      // Konfluans birleştirme: birbirine <= %0.55 yakın yapısal/gösterge seviyeleri tek güçlü satırda toplanır
+      var ordMap = {{ r2: 1, tgt: 2, t1: 3, r1: 4, e200: 5, wt3: 6, mp: 7, e34: 8, d1: 9, d2: 10 }};
+      raw.sort(function(a, b) {{
+        if (Math.abs(b.p - a.p) > 0.0001) return b.p - a.p;
+        return (ordMap[a.k] || 20) - (ordMap[b.k] || 20);
+      }});
+
+      var merged = [];
+      for (var i = 0; i < raw.length; i++) {{
+        var cur = raw[i];
+        var last = merged.length ? merged[merged.length - 1] : null;
+        if (last && Math.abs(last.pMax - cur.p) / f <= 0.0055) {{
+          last.items.push(cur);
+          last.pMin = Math.min(last.pMin, cur.p);
+          last.pMax = Math.max(last.pMax, cur.p);
+          last.p = (last.pMin + last.pMax) / 2;
+        }} else {{
+          merged.push({{ items: [cur], p: cur.p, pMin: cur.p, pMax: cur.p }});
+        }}
+      }}
+
+      var lvls = fixed.slice();
+      merged.forEach(function(g) {{
+        if (g.items.length === 1) {{
+          var x = g.items[0];
+          lvls.push({{ k: x.k, lbl: x.ic + ' ' + x.nm, p: x.p, pMin: x.p, pMax: x.p, clr: x.clr, tag: x.tag, conf: false }});
+        }} else {{
+          var names = [];
+          var extraTag = '';
+          g.items.forEach(function(x) {{
+            if (names.indexOf(x.sn) < 0) names.push(x.sn);
+            if (!extraTag && x.tag && (x.tag.indexOf('x') >= 0 || x.tag.indexOf('R') >= 0)) extraTag = x.tag;
+          }});
+          var mainClr = g.p >= f ? '#fb7185' : '#34d399';
+          if (g.items.some(function(x) {{ return x.k === 'tgt' || x.k === 't1'; }})) mainClr = '#34d399';
+          lvls.push({{
+            k: 'conf',
+            lbl: '✨ ' + names.join(' + '),
+            p: g.p,
+            pMin: g.pMin,
+            pMax: g.pMax,
+            clr: mainClr,
+            tag: extraTag ? ('Konfluans · ' + extraTag) : 'Konfluans',
+            conf: true
+          }});
+        }}
+      }});
 
       lvls.sort(function(a, b) {{
         if (Math.abs(b.p - a.p) > 0.0001) return b.p - a.p;
-        var ord = {{ r2: 1, tgt: 2, r1: 3, mp: 4, e34: 5, now: 6, d1: 7, sp: 8, d2: 9 }};
-        return (ord[a.k] || 10) - (ord[b.k] || 10);
+        var o2 = {{ r2: 1, tgt: 2, t1: 3, r1: 4, conf: 5, e200: 6, wt3: 7, mp: 8, e34: 9, now: 10, band: 11, d1: 12, sp: 13, d2: 14 }};
+        return (o2[a.k] || 20) - (o2[b.k] || 20);
       }});
 
-      var maxAbsPct = 1;
+      var maxAbsPct = 2;
       lvls.forEach(function(lv) {{
+        if (lv.k === 'now') return;
         var ap = Math.abs((lv.p - f) / f * 100);
         if (ap > maxAbsPct) maxAbsPct = ap;
       }});
+      var normMax = Math.max(2, Math.min(maxAbsPct, 15));
       var gpTxt = it.gp != null ? ((it.gp >= 0 ? '+' : '') + Number(it.gp).toFixed(2) + '%') : '';
       var gpClr = it.gp > 0 ? '#34d399' : (it.gp < 0 ? '#fb7185' : '#94a3b8');
+
+      // 52H Konum Mini Çubuğu
+      var h52Html = '';
+      if (it.l52 != null && it.h52 != null && Number(it.h52) > Number(it.l52)) {{
+        var l52 = Number(it.l52), h52 = Number(it.h52);
+        var p52 = Math.max(0, Math.min(100, Math.round(((f - l52) / (h52 - l52)) * 100)));
+        h52Html = '<span class="rg-lad-52">52H: ' + l52.toFixed(2)
+          + '<span class="rg-lad-52-tr"><span class="rg-lad-52-dot" style="left:' + p52 + '%;"></span></span>'
+          + h52.toFixed(2) + ' <b style="color:#e2e8f0;">(%' + p52 + ')</b></span>';
+      }}
+
+      // Harita üstü akıllı tek satır karar uyarısı
+      var noteHtml = '';
+      var r1Dist = (sr.r1 && sr.r1.f != null) ? ((Number(sr.r1.f) - f) / f * 100) : 99;
+      if (r1Dist > 0 && r1Dist <= 2.0) {{
+        noteHtml = '<div class="rg-lad-note warn">⚠️ Kafa üstü R1 direnci (' + Number(sr.r1.f).toFixed(2) + ' ₺ · +' + r1Dist.toFixed(1) + '%) — hacimli kırılım veya D1 desteğine çekilme izlenmeli.</div>';
+      }} else if (it.sp != null && sr.d1 && sr.d1.f != null && Number(it.sp) >= Number(sr.d1.f)) {{
+        noteHtml = '<div class="rg-lad-note warn">⚠️ Stop seviyesi (' + Number(it.sp).toFixed(2) + ' ₺) D1 desteğinin (' + Number(sr.d1.f).toFixed(2) + ' ₺) üstünde — risk yönetimi temkinli tutulmalı.</div>';
+      }} else if (it.au != null && f > Number(it.au) * 1.015) {{
+        var ustPct = (f - Number(it.au)) / Number(it.au) * 100;
+        noteHtml = '<div class="rg-lad-note info">⏳ Fiyat ideal alım bandının +' + ustPct.toFixed(1) + '% üzerinde — emir pususu bölgesi: ' + Number(it.aa).toFixed(2) + '–' + Number(it.au).toFixed(2) + ' ₺.</div>';
+      }} else if (it.aa != null && it.au != null && f >= Number(it.aa) * 0.995 && f <= Number(it.au) * 1.005 && (it.e34p == null || Number(it.e34p) >= 0)) {{
+        noteHtml = '<div class="rg-lad-note ok">✅ Fiyat ideal alım bandında (' + Number(it.aa).toFixed(2) + '–' + Number(it.au).toFixed(2) + ' ₺) — stop yapısal desteğin altında konumlandı.</div>';
+      }}
 
       var rows = lvls.map(function(lv) {{
         if (lv.k === 'now') {{
@@ -5919,23 +6120,28 @@ def build_full_html(
             + '</div>';
         }}
         var pct = (lv.p - f) / f * 100;
-        var w = Math.max(6, Math.min(100, (Math.abs(pct) / maxAbsPct) * 100));
+        var w = Math.max(7, Math.min(100, Math.sqrt(Math.min(Math.abs(pct), normMax) / normMax) * 100));
         var pTxt = (pct >= 0 ? '+' : '') + pct.toFixed(1) + '%';
         var pClr = pct >= 0 ? '#34d399' : '#fb7185';
         if (lv.k === 'r1' || lv.k === 'r2') pClr = '#fb7185';
         else if (lv.k === 'e34') pClr = '#fbbf24';
-        else if (lv.k === 'mp') pClr = lv.clr;
-        else if (lv.k === 'd1' || lv.k === 'd2') pClr = '#34d399';
+        else if (lv.k === 'e200' || lv.k === 'wt3' || lv.k === 'mp') pClr = lv.clr;
+        else if (lv.k === 'd1' || lv.k === 'd2' || lv.k === 'band') pClr = '#34d399';
+        var rowCls = 'rg-lad-row ' + (lv.p >= f ? 'above' : 'below') + (lv.conf ? ' conf' : '') + (lv.k === 'band' ? ' band' : '');
         var tagH = lv.tag ? ' <span class="rg-lad-tag">' + escH(lv.tag) + '</span>' : '';
-        return '<div class="rg-lad-row">'
+        var valTxt = (lv.k === 'band' || (lv.conf && (lv.pMax - lv.pMin) >= 0.02))
+          ? (lv.pMin.toFixed(2) + '–' + lv.pMax.toFixed(2) + ' ₺')
+          : (lv.p.toFixed(2) + ' ₺');
+        return '<div class="' + rowCls + '">'
           + '<div class="rg-lad-name" style="color:' + lv.clr + ';">' + lv.lbl + tagH + '</div>'
           + '<div class="rg-lad-bar"><div class="rg-lad-fill" style="width:' + w.toFixed(0) + '%;background:' + lv.clr + ';"></div></div>'
-          + '<div class="rg-lad-val" style="color:#e2e8f0;">' + lv.p.toFixed(2) + ' ₺<span class="rg-lad-pct" style="color:' + pClr + ';">' + pTxt + '</span></div>'
+          + '<div class="rg-lad-val" style="color:#e2e8f0;">' + valTxt + '<span class="rg-lad-pct" style="color:' + pClr + ';">' + pTxt + '</span></div>'
           + '</div>';
       }}).join('');
 
       return '<div class="rg-lad-box">'
-        + '<div class="rg-lad-hdr"><span>🧭 FİYAT SEVİYE HARİTASI (GÜNCEL FİYATA GÖRE % MESAFE)</span><span style="font-weight:600;color:#64748b;text-transform:none;">R2 · Hedef · R1 · Pusula · EMA34 · Fiyat · D1 · Stop · D2</span></div>'
+        + '<div class="rg-lad-hdr"><span>🧭 FİYAT SEVİYE HARİTASI (GÜNCEL FİYATA GÖRE % MESAFE)</span>' + h52Html + '</div>'
+        + noteHtml
         + '<div class="rg-lad-list">' + rows + '</div>'
         + '</div>';
     }}
@@ -6127,7 +6333,7 @@ def build_full_html(
         + '  <div><span>🛡️ Stop / Hedef:</span> <b>' + (it.sp != null ? Number(it.sp).toFixed(2) : '—') + '</b> (' + (it.sy != null ? Number(it.sy).toFixed(1) + '%' : '') + ') → <b>' + (it.hp != null ? Number(it.hp).toFixed(2) : '—') + '</b> (' + hyTxt + ' · ' + (it.rr != null ? it.rr : '0') + 'R)</div>'
         + '  <div><span>📊 RSI (4S/1G) / Hacim / RS:</span> <b>' + rsiTxt + '</b> · ' + (it.hx != null ? Number(it.hx).toFixed(1) : '0') + 'x (' + (it.hm != null ? Number(it.hm).toFixed(1) : '0') + 'M ₺' + akumTxt + medTxt + ') · RS ' + (it.rs != null ? ((it.rs >= 0 ? '+' : '') + Number(it.rs).toFixed(1) + '%') : '—') + '</div>'
         + '</div>'
-        + srHtml + rrBar + artHtml + uyHtml
+        + artHtml + uyHtml
         + '<div class="rg-foot"><span>🕒 Veri: ' + escH(RG_DATA.updated_at) + ' · BIST100: ' + escH(RG_DATA.bist100_rejim) + ' (' + RG_DATA.bist100_skor + '/100)</span><span>ESC ile kapat · Yeni hisse için Ctrl+K</span></div>';
 
       ov.classList.add('open');

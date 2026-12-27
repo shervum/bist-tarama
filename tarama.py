@@ -3397,7 +3397,7 @@ def _pro_v5_tek_hisse_analiz(
         ana_trend_guclu = bool(d_e200_ok_pre and w_t3_yesil and w_t3_ustunde)
 
         atr_safe = float(atr_d) if (np.isfinite(atr_d) and atr_d > 0) else (fiyat_canli * 0.025)
-        min_stop_dist = max(0.80 * atr_safe, fiyat_canli * 0.020)
+        min_stop_dist = min(fiyat_canli * 0.045, max(0.80 * atr_safe, fiyat_canli * 0.020))
         max_stop_dist = min(fiyat_canli * 0.10, max(2.2 * atr_safe, fiyat_canli * 0.065))
 
         d1_ref = sr_top5.get("d1")

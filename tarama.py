@@ -628,28 +628,35 @@ def hesapla_destek_direnc(df_d: pd.DataFrame, fiyat: float, atr_d: float = np.na
         return bos
 
     sub = df_d.iloc[-260:].copy()
+    opens = sub["Open"].values.astype(float)
     highs = sub["High"].values.astype(float)
     lows = sub["Low"].values.astype(float)
     closes = sub["Close"].values.astype(float)
+    body_hi = np.maximum(opens, closes)
+    body_lo = np.minimum(opens, closes)
     n = len(sub)
     atr_eff = float(atr_d) if (np.isfinite(atr_d) and atr_d > 0) else (fiyat * 0.025)
+    wick_esik = max(fiyat * 0.010, atr_eff * 0.35)
 
     ham = []  # (fiyat, etiket, agirlik, bar_idx, tur)  tur: 'H'/'L'/'X'/'D'
-    # 1) Yapisal swingler: L=5/R=5 (orta) ve L=8/R=8 (makro)
+    # 1) Yapisal swingler: L=5/R=5 (orta) ve L=8/R=8 (makro) — fitil + belirgin govde kapanis taban/tavani
     if n >= 13:
         for i in range(5, n - 5):
             hi_w = highs[i - 5 : i + 6]
             lo_w = lows[i - 5 : i + 6]
             yakin_bonus = 0.6 if i >= n - 90 else 0.0
             if np.isfinite(highs[i]) and np.isfinite(np.nanmax(hi_w)) and highs[i] >= np.nanmax(hi_w):
-                # Duz cift tepe/dip tekrar sayisini azalt
                 if i == 5 or highs[i] > highs[i - 1]:
                     is_maj = (i >= 8 and i < n - 8 and highs[i] >= np.nanmax(highs[i - 8 : i + 9]))
                     ham.append((float(highs[i]), "Yatay", (5.0 if is_maj else 3.0) + yakin_bonus, i, "H"))
+                    if np.isfinite(body_hi[i]) and body_hi[i] > 0 and (highs[i] - body_hi[i]) >= wick_esik:
+                        ham.append((float(body_hi[i]), "Gövde", (3.2 if is_maj else 2.4) + yakin_bonus, i, "H"))
             if np.isfinite(lows[i]) and np.isfinite(np.nanmin(lo_w)) and lows[i] <= np.nanmin(lo_w):
                 if i == 5 or lows[i] < lows[i - 1]:
                     is_maj = (i >= 8 and i < n - 8 and lows[i] <= np.nanmin(lows[i - 8 : i + 9]))
                     ham.append((float(lows[i]), "Yatay", (5.0 if is_maj else 3.0) + yakin_bonus, i, "L"))
+                    if np.isfinite(body_lo[i]) and body_lo[i] > 0 and (body_lo[i] - lows[i]) >= wick_esik:
+                        ham.append((float(body_lo[i]), "Gövde", (3.2 if is_maj else 2.4) + yakin_bonus, i, "L"))
 
     # 2) Yapisal pencere zirve / dip raflari (55G, 120G, 252G / 52H)
     for pencere, lbl_hi, lbl_lo, w_p in (
@@ -729,9 +736,15 @@ def hesapla_destek_direnc(df_d: pd.DataFrame, fiyat: float, atr_d: float = np.na
         sup_temas = 0
         for i in range(n):
             hi_i, lo_i, cl_i = highs[i], lows[i], closes[i]
+            bh_i, bl_i = body_hi[i], body_lo[i]
             if not (np.isfinite(hi_i) and np.isfinite(lo_i) and np.isfinite(cl_i)):
                 continue
-            dokundu = (alt_b <= hi_i <= ust_b) or (alt_b <= lo_i <= ust_b)
+            dokundu = (
+                (alt_b <= hi_i <= ust_b)
+                or (alt_b <= lo_i <= ust_b)
+                or (np.isfinite(bh_i) and alt_b <= bh_i <= ust_b)
+                or (np.isfinite(bl_i) and alt_b <= bl_i <= ust_b)
+            )
             if dokundu and (i - son_temas) >= 4:
                 dokunus += 1
                 son_temas = i
@@ -743,9 +756,11 @@ def hesapla_destek_direnc(df_d: pd.DataFrame, fiyat: float, atr_d: float = np.na
         flip_bonus = 2.0 if ((km["has_res"] and km["has_sup"]) or (res_temas >= 1 and sup_temas >= 1)) else 0.0
         toplam_skor = km["sum_w"] + min(dokunus, 8) * 1.15 + flip_bonus
 
-        # Etiket secimi: guclu yatay bolgeler her zaman oncelikli; temas sayisini ekle
+        # Etiket secimi: guclu yatay/govde bolgeler her zaman oncelikli; temas sayisini ekle
         if km["top_lbl"] in ("52H Zirve", "52H Dip"):
             ana_lbl = f"{km['top_lbl']} · {dokunus}x" if dokunus >= 2 else km["top_lbl"]
+        elif km["top_lbl"] == "Gövde" and km["yatay_w"] >= km["din_w"]:
+            ana_lbl = f"Gövde · {dokunus}x" if dokunus >= 2 else "Gövde"
         elif km["yatay_w"] >= 3.0 and (km["yatay_w"] >= km["din_w"] or dokunus >= 2):
             ana_lbl = f"Yatay · {dokunus}x" if dokunus >= 2 else "Yatay"
         elif km["din_lbl"]:
@@ -756,7 +771,7 @@ def hesapla_destek_direnc(df_d: pd.DataFrame, fiyat: float, atr_d: float = np.na
         bolgeler.append((merkez, ana_lbl, toplam_skor, dokunus))
 
     min_gap_0 = max(fiyat * 0.010, atr_eff * 0.35)
-    min_gap_12 = max(fiyat * 0.025, atr_eff * 1.10)
+    min_gap_12 = max(fiyat * 0.025, atr_eff * 0.90)
 
     def _saglam_sec(adaylar, yon_asagi: bool):
         """En yakindan baslar; cok yakin ama zayif 1-temasli bolgeler yerine hemen arkasindaki guclu bolgeyi tercih eder."""
@@ -3531,7 +3546,7 @@ def _pro_v5_tek_hisse_analiz(
         r1_yatay = None
         for sr_anahtar in ("r1", "r2"):
             sr_lv = sr_top5.get(sr_anahtar)
-            if isinstance(sr_lv, dict) and str(sr_lv.get("kaynak", "")).startswith(("Yatay", "52H")):
+            if isinstance(sr_lv, dict) and str(sr_lv.get("kaynak", "")).startswith(("Yatay", "52H", "Gövde")):
                 r1_yatay = sr_lv
                 break
         if r1_yatay is None or not (np.isfinite(atr_d) and atr_d > 0):

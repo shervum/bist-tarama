@@ -847,6 +847,8 @@ def hesapla_destek_direnc(df_d: pd.DataFrame, fiyat: float, atr_d: float = np.na
                     sec.append((b[0], b[1]))
                     if len(sec) == 2:
                         break
+        # D1 > D2 (destek) ve R1 < R2 (direnc) sirasini matematiksel olarak garanti et
+        sec.sort(key=lambda x: x[0], reverse=yon_asagi)
         return sec
 
     d_sec = _saglam_sec([b for b in bolgeler if b[0] <= fiyat - min_gap_0], yon_asagi=True)
@@ -3835,7 +3837,7 @@ def _pro_v5_tek_hisse_analiz(
             derece = "🔥 A+ KURUMSAL ONAY"
         elif puan >= 70:
             derece = "✅ A GÜÇLÜ ADAY"
-        elif puan >= 60:
+        elif puan >= ILK10_MIN_SKOR:
             derece = "🟡 B İZLENEBİLİR"
         else:
             derece = "⚪ C ZAYIF"
@@ -3936,7 +3938,7 @@ def _pro_v5_tek_hisse_analiz(
                 f"Momentum güçlü ancak fiyat kısa vadede açılmış (EMA34 {d_e34_uzak_pct:+.1f}%) — "
                 f"bu seviyeden kovalamak yerine {alim_alt:.2f}–{alim_ust:.2f} ₺ bandına geri çekilme beklenmeli."
             )
-        elif r1_izleme_aday:
+        elif r1_izleme_aday and hard_veto is None:
             if taze_kirilim and 0.0 <= d_e34_uzak_pct <= 2.5:
                 guc_giris = "EMA34'e yapışık taze kalkış var"
             elif w_t3_yesil and w_t3_ustunde and rs >= 2.0:
@@ -3950,10 +3952,16 @@ def _pro_v5_tek_hisse_analiz(
                 f"{r1_f:.2f} ₺ üstü hacimli kırılımda R2 ({r2_kisa} · {rr_r2:.1f}R) yolu açılır."
             )
         elif durum_kod_i10 == "HAZIR":
-            ozet_str = (
-                f"Trend ve göreceli güç uyumlu, fiyat şişmemiş bölgede (EMA34 {d_e34_uzak_pct:+.1f}%) — "
-                f"{alim_alt:.2f}–{alim_ust:.2f} ₺ bandında {stop_fiyat:.2f} ₺ stoplu, {hedef_fiyat:.2f} ₺ ({rr_orani:.1f}R) hedefli kademeli alıma uygun."
-            )
+            if st_list_v5:
+                ozet_str = (
+                    f"Trend ve göreceli güç uyumlu, fiyat şişmemiş bölgede (EMA34 {d_e34_uzak_pct:+.1f}%) — "
+                    f"{alim_alt:.2f}–{alim_ust:.2f} ₺ bandında {stop_fiyat:.2f} ₺ stoplu, {hedef_fiyat:.2f} ₺ ({rr_orani:.1f}R) hedefli kademeli alıma uygun."
+                )
+            else:
+                ozet_str = (
+                    f"Bugün aktif tarama sinyali üretmese de ana trend ve ödül/risk dengesi güçlü ({rr_orani:.1f}R) — "
+                    f"{alim_alt:.2f}–{alim_ust:.2f} ₺ bandı ({stop_fiyat:.2f} ₺ stop · {hedef_fiyat:.2f} ₺ hedef) emir pususu için takip edilebilir."
+                )
         elif durum_kod_i10 == "IZLEME" and st_her_iki_sat:
             ozet_str = (
                 f"Haftalık/EMA34 yapısı ve R:R dengesi güçlü ({rr_orani:.1f}R) ancak Supertrend hem 4S hem 1G'de SAT'ta — "
@@ -3966,7 +3974,7 @@ def _pro_v5_tek_hisse_analiz(
             )
         elif hard_veto is None and puan >= 70 and rr_orani >= 1.8 and 0.0 <= d_e34_uzak_pct <= 4.0 and (st4_al or std_al):
             ozet_str = (
-                f"Ana trend ve ödül/risk dengesi güçlü ({rr_orani:.1f}R) — "
+                f"Bugün aktif tarama sinyali üretmese de ana trend ve ödül/risk dengesi güçlü ({rr_orani:.1f}R) — "
                 f"{alim_alt:.2f}–{alim_ust:.2f} ₺ bandı ({stop_fiyat:.2f} ₺ stop · {hedef_fiyat:.2f} ₺ hedef) emir pususu için takip edilebilir."
             )
         elif hard_veto is not None and hard_veto[0] == "direnc":
@@ -3989,6 +3997,10 @@ def _pro_v5_tek_hisse_analiz(
             if veto_not_i10:
                 v_low = veto_not_i10.lower()
                 if ("r1 kırılımı" in v_low or "r1 duvarı" in v_low) and ("yakın r1" in u_low or "risk/ödül oranı dar" in u_low):
+                    continue
+                if ("düşük r:r" in v_low or "60g direnç" in v_low) and ("risk/ödül oranı dar" in u_low):
+                    continue
+                if ("pullback bekle" in v_low or "aşırı uzak" in v_low) and ("ema34'ten açılmış" in u_low):
                     continue
                 if "st sat" in v_low and "supertrend" in u_low:
                     continue
@@ -5689,13 +5701,6 @@ def build_full_html(
       background: #060608; font-variant-numeric: tabular-nums;
     }}
     .t5-score span {{ font-size: 11px; opacity: .65; margin-left: 1px; }}
-    .t5-metrics {{
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
-      gap: 7px 14px; font-size: 12px; color: #d4d4d8;
-      background: #070709; border: 1px solid rgba(255,255,255,.05);
-      padding: 11px 13px; border-radius: 10px; margin-bottom: 10px;
-    }}
-    .t5-metrics span {{ color: var(--muted); }}
     .t5-comment {{ font-size: 12.5px; color: #e4e4e7; margin-bottom: 5px; }}
     .t5-warn {{ font-size: 11.5px; color: #fbbf24; }}
     .oz-card {{
@@ -5959,12 +5964,6 @@ def build_full_html(
     .rg-pil-top b {{ font-family: "JetBrains Mono", monospace; color: #fff; }}
     .rg-pil-bar {{ height: 5px; border-radius: 99px; background: rgba(255,255,255,.07); overflow: hidden; }}
     .rg-pil-fill {{ height: 100%; border-radius: 99px; }}
-    .rg-banner {{
-      font-size: 12px; padding: 8px 12px; border-radius: 10px; margin-bottom: 11px;
-      background: rgba(245,158,11,.08); border: 1px solid rgba(245,158,11,.28); color: #fcd34d;
-    }}
-    .rg-banner.ok {{ background: rgba(16,185,129,.09); border-color: rgba(16,185,129,.32); color: #6ee7b7; }}
-    .rg-banner.info {{ background: rgba(148,163,184,.08); border-color: rgba(148,163,184,.25); color: #cbd5e1; }}
     .rg-foot {{ margin-top: 12px; padding-top: 9px; border-top: 1px solid var(--border); font-size: 11px; color: #64748b; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; }}
     .footer {{ text-align: center; font-size: 11.5px; color: var(--muted); padding-top: 8px; }}
   </style>
@@ -6463,11 +6462,12 @@ def build_full_html(
       var noteHtml = '';
       var r1Dist = (sr.r1 && sr.r1.f != null) ? ((Number(sr.r1.f) - f) / f * 100) : 99;
       var isSismis = Boolean(it.gd && it.gd.indexOf('Şişmiş') >= 0);
-      if (r1Dist > 0 && r1Dist <= 2.0) {{
+      var isR1Bekle = Boolean(it.vn && it.vn.indexOf('R1 Kırılımı Bekle') >= 0);
+      if (r1Dist > 0 && r1Dist <= 2.0 && !isR1Bekle) {{
         noteHtml = '<div class="rg-lad-note warn">⚠️ Kafa üstü R1 direnci (' + Number(sr.r1.f).toFixed(2) + ' ₺ · +' + r1Dist.toFixed(1) + '%) — hacimli kırılım veya D1 desteğine çekilme izlenmeli.</div>';
       }} else if (it.sp != null && sr.d1 && sr.d1.f != null && Number(it.sp) >= Number(sr.d1.f) && ((f - Number(sr.d1.f)) / f * 100) <= 6.5) {{
         noteHtml = '<div class="rg-lad-note warn">⚠️ Stop seviyesi (' + Number(it.sp).toFixed(2) + ' ₺) D1 desteğinin (' + Number(sr.d1.f).toFixed(2) + ' ₺) üstünde — risk yönetimi temkinli tutulmalı.</div>';
-      }} else if (it.rr != null && Number(it.rr) < 1.35) {{
+      }} else if (it.rr != null && Number(it.rr) < 1.35 && !isR1Bekle) {{
         noteHtml = '<div class="rg-lad-note warn">⚖️ Risk/Ödül oranı dar (' + Number(it.rr).toFixed(1) + 'R) — mevcut fiyattan giriş verimsiz, desteğe çekilme beklenmeli.</div>';
       }} else if (showBand && f > Number(it.au) * 1.015) {{
         var ustPct = (f - Number(it.au)) / Number(it.au) * 100;

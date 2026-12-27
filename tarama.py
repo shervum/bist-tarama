@@ -4790,9 +4790,6 @@ def build_full_html(
             sk_short = "A+" if sk_v >= 80 else ("A" if sk_v >= 70 else "B")
             e34_pct = float(it.get("E34_UZAK_PCT", 0.0))
             e34_clr = "#34d399" if 0.0 <= e34_pct <= 2.5 else ("#fbbf24" if e34_pct <= 4.0 else "#fb7185")
-            rsi_txt = f"{it['RSI']:.1f}" if isinstance(it.get("RSI"), (int, float)) else "—"
-            drsi_v = it.get("_D_RSI")
-            rsi_cift_txt = f"{rsi_txt} / {drsi_v:.1f}" if isinstance(drsi_v, (int, float)) else rsi_txt
             akum_ek = " · Aküm✓" if it.get("AKUM_OK") else ""
             sr_i = it.get("SR", {})
             sr_strip_h = ""
@@ -4806,6 +4803,20 @@ def build_full_html(
                 </div>"""
             uy_list = list(it.get("UYARILAR", []))
             v_not = str(it.get("VETO_NOT", "")).strip()
+            izle_alt_h = ""
+            if (not hazir_mi) and v_not:
+                if "R1 Kırılımı Bekle" in v_not:
+                    r1_lv = sr_i.get("r1")
+                    kisa_v = f"🧱 R1: {float(r1_lv['fiyat']):.2f}" if (isinstance(r1_lv, dict) and r1_lv.get("fiyat") is not None) else "🧱 R1 Bekle"
+                elif "ST SAT" in v_not:
+                    kisa_v = "🛡️ 4S+1G ST SAT"
+                elif "Endeks Savunma" in v_not:
+                    kisa_v = "🛡️ Savunma"
+                elif "Düşük Skor" in v_not:
+                    kisa_v = "📉 Düşük Skor"
+                else:
+                    kisa_v = v_not[:24]
+                izle_alt_h = f'<div class="sub" style="color:#fcd34d;margin-top:3px;font-weight:600;" title="{html.escape(v_not, quote=True)}">{html.escape(kisa_v, quote=True)}</div>'
             uy_html = ""
             if v_not:
                 uy_html += f'<div class="t5-warn" style="color:#fcd34d;">{html.escape(v_not, quote=True)}</div>'
@@ -4815,38 +4826,20 @@ def build_full_html(
             arti_str = html.escape(ozet_txt, quote=True)
             st_kisa_str = html.escape(" · ".join(it.get("STRATEJILER", [])), quote=True)
             st_satir_h = f'<div class="sub" style="color:#94a3b8;margin-top:3px;line-height:1.35;">{st_kisa_str}</div>' if st_kisa_str else ""
-            t1_v = it.get("T1_FIYAT")
-            t1_html = f"T1: <b>{float(t1_v):.2f}</b> → " if isinstance(t1_v, (int, float)) and np.isfinite(t1_v) else ""
-            mp_v = it.get("MAJOR_PUSULA")
-            mp_txt = f"{float(mp_v):.2f} ₺" if isinstance(mp_v, (int, float)) and np.isfinite(mp_v) else "—"
-            we34_v = it.get("_W_E34_VAL")
-            we34_txt = f"{float(we34_v):.2f} ₺" if isinstance(we34_v, (int, float)) and np.isfinite(we34_v) else "—"
             i10_rows += f"""
             <tr class="acc-row{' row-gold' if hazir_mi else ''}" data-sym="{sym_i}" onclick="toggleIlk10('{sym_i}')">
               <td class="sub">{idx_i}</td>
               <td>{make_tv_link(sym_i, 'D', 'sym-link')}{yeni_rozet(sym_i)} <span class="sub" style="display:inline;color:{e34_clr};font-weight:700;margin-left:5px;">E34 {e34_pct:+.1f}%</span><div class="sub">{sektor_etiket(sym_i)}</div></td>
               <td class="num" style="text-align:center !important;"><b class="mono" style="font-size:15px;color:{sk_clr};">{sk_v}</b><div><span class="badge {sk_cls}" style="font-size:9.5px;padding:1px 6px;">{sk_short}</span></div></td>
-              <td>{dur_badge}</td>
+              <td>{dur_badge}{izle_alt_h}</td>
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{a_pills}</div>{st_satir_h}</td>
               <td class="num price">{fiyat_15m_html(sym_i, float(it['TARAMA_FIYATI']), str(it['MUM']))}</td>
               <td class="num"><b class="mono" style="color:#34d399;">{it['RR']:.1f}R</b><div class="sub">Stop {it['STOP_YUZDE']:.1f}%</div></td>
               <td class="num"><span class="acc-btn" id="btn-{sym_i}">▾ Detay</span></td>
             </tr>
             <tr class="acc-det" id="det-{sym_i}" style="display:none;">
-              <td colspan="8" style="padding:4px 14px 14px 14px;background:#060609;border-bottom:1px solid rgba(255,255,255,0.09);white-space:normal;">
-                <div class="t5-metrics" style="white-space:normal;">
-                  <div><span>🗓️ Haftalık:</span> <b>{it['W_DURUM']}</b></div>
-                  <div><span>📅 1G EMA34 (≤%6.5):</span> <b>{it['D_E34_VAL']:.2f}</b> · {it['D_E34_DURUM']} {it['D_E200_TAG']}</div>
-                  <div><span>🛡️ Supertrend (10,3):</span> <b>{it['ST_DURUM']}</b></div>
-                  <div><span>⏱️ 4S T3 / EMA34:</span> <b>{it['T3']:.2f} {it['T3_DURUM']}</b> · {it['EMA34']:.2f} {it['EMA34_DURUM']}</div>
-                  <div><span>⚡ MACD (4S+1G):</span> <b>{it['MACD_DURUM']}</b></div>
-                  <div><span>📐 ATR &amp; ADX:</span> <b>%{it['ATR_PCT']:.1f}</b> · ADX {it['ADX_DURUM']}</div>
-                  <div><span>🧭 Pusula / 1H EMA34:</span> <b>{mp_txt}</b> · {we34_txt}</div>
-                  <div><span>🎯 İdeal Alım Bölgesi:</span> <b>{it['ALIM_ALT']:.2f} – {it['ALIM_UST']:.2f} ₺</b> ({it['GIRIS_DURUM']})</div>
-                  <div><span>🛡️ Stop / Hedef:</span> <b>{it['STOP_FIYAT']:.2f}</b> ({it['STOP_YUZDE']:.1f}%) → {t1_html}<b>{it['HEDEF_FIYAT']:.2f}</b> ({it['HEDEF_YUZDE']:+.1f}% · {it['RR']}R)</div>
-                  <div><span>📊 RSI (4S/1G) / Hacim / RS:</span> <b>{rsi_cift_txt}</b> · {it['HACIM_X']:.1f}x ({it['HACIM_M']:.1f}M ₺{akum_ek}) · RS {it['RS_FARK']:+.1f}%</div>
-                </div>
-                <div class="sub" style="margin:6px 0 4px;color:#94a3b8;">📊 {html.escape(str(it.get('SKOR_KIRILIM','')), quote=True)} · <span style="color:#71717a;">RS 1A:{it.get('RS_1G',0):+.1f}% / 10G:{it.get('RS_4S',0):+.1f}%</span></div>
+              <td colspan="8" style="padding:8px 14px 14px 14px;background:#060609;border-bottom:1px solid rgba(255,255,255,0.09);white-space:normal;">
+                <div class="sub" style="margin:2px 0 8px;color:#94a3b8;">📊 {html.escape(str(it.get('SKOR_KIRILIM','')), quote=True)} · <span style="color:#cbd5e1;">ATR %{it['ATR_PCT']:.1f} · ADX {it['ADX_DURUM']} · Hacim {it['HACIM_X']:.1f}x ({it['HACIM_M']:.1f}M ₺{akum_ek})</span> · <span style="color:#71717a;">RS 1A:{it.get('RS_1G',0):+.1f}% / 10G:{it.get('RS_4S',0):+.1f}%</span></div>
                 <div class="i10-lad-slot" id="i10-lad-{sym_i}">{sr_strip_h}{_rr_bar_html(it['STOP_FIYAT'], it['FIYAT'], it['HEDEF_FIYAT'])}</div>
                 <div class="sub" style="margin-top:6px;color:#d4d4d8;"><b>Stratejiler:</b> {html.escape(' · '.join(it.get('STRATEJILER', [])), quote=True)}</div>
                 <div class="t5-comment" style="margin-top:6px;">💡 <b>Özet:</b> {arti_str}</div>
@@ -5815,7 +5808,7 @@ def build_full_html(
     .rg-lad-note.info {{ border-color: rgba(56,189,248,.32); background: rgba(56,189,248,.08); color: #7dd3fc; }}
     .rg-lad-list {{ display: flex; flex-direction: column; gap: 4px; }}
     .rg-lad-row {{
-      display: grid; grid-template-columns: 185px 1fr 142px; align-items: center; gap: 10px;
+      display: grid; grid-template-columns: 225px 1fr 142px; align-items: center; gap: 10px;
       padding: 5px 10px; border-radius: 8px; background: rgba(255,255,255,.022); border: 1px solid rgba(255,255,255,.04);
       font-size: 12px;
     }}
@@ -5823,7 +5816,7 @@ def build_full_html(
     .rg-lad-row.below {{ border-left: 2px solid rgba(16,185,129,.35); }}
     .rg-lad-row.conf {{ background: rgba(168,85,247,.07); border-color: rgba(168,85,247,.28); }}
     .rg-lad-row.band {{ background: rgba(16,185,129,.07); border-color: rgba(16,185,129,.30); }}
-    @media (max-width: 560px) {{ .rg-lad-row {{ grid-template-columns: 132px 1fr 118px; gap: 6px; padding: 5px 8px; font-size: 11px; }} }}
+    @media (max-width: 560px) {{ .rg-lad-row {{ grid-template-columns: 152px 1fr 118px; gap: 6px; padding: 5px 8px; font-size: 11px; }} }}
     .rg-lad-row.now {{
       background: linear-gradient(90deg, rgba(34,211,238,.14) 0%, rgba(16,185,129,.08) 100%);
       border-color: rgba(34,211,238,.42); box-shadow: 0 0 14px rgba(34,211,238,.10);
@@ -6442,6 +6435,13 @@ def build_full_html(
       var ek = [];
       if (dv > 0) ek.push('<span style="color:#34d399;">Uyum +' + dv + '</span>');
       if (cz < 0) ek.push('<span style="color:#fb7185;">Ceza ' + cz + '</span>');
+      if (it.atr != null) ek.push('ATR %' + Number(it.atr).toFixed(1));
+      if (it.adx) ek.push('ADX ' + escH(it.adx));
+      if (it.hx != null) {{
+        var akT = it.ak ? ' · Aküm✓' : '';
+        var mdT = it.mc20 != null ? (' · 20G Med ' + Number(it.mc20).toFixed(0) + 'M') : '';
+        ek.push('Hacim ' + Number(it.hx).toFixed(1) + 'x (' + (it.hm != null ? Number(it.hm).toFixed(1) : '0') + 'M ₺' + akT + mdT + ')');
+      }}
       ek.push('RS 1A: ' + rs1Txt + ' / 10G: ' + rs4Txt);
       return '<div class="rg-pillars">'
         + pBar('🧭 Trend &amp; Yapı', st, 30, '#22d3ee')
@@ -6512,12 +6512,6 @@ def build_full_html(
       var ozTxt = it.oz || ((it.art && it.art.length) ? it.art.join(' · ') : '');
       var artHtml = ozTxt ? '<div class="t5-comment" style="margin-top:6px;">💡 <b>Özet:</b> ' + escH(ozTxt) + '</div>' : '';
       var uyHtml = (it.uy && it.uy.length) ? '<div class="t5-warn">⚠️ <b>Dikkat:</b> ' + escH(it.uy.join(' · ')) + '</div>' : '';
-      var akumTxt = it.ak ? ' · Aküm✓' : '';
-      var medTxt = it.mc20 != null ? (' · 20G Med: ' + Number(it.mc20).toFixed(1) + 'M ₺') : '';
-      var rsiTxt = (it.rsi != null ? Number(it.rsi).toFixed(1) : '—') + (it.drsi != null ? (' / ' + Number(it.drsi).toFixed(1)) : '');
-      var t3Full = (it.t3v != null ? (Number(it.t3v).toFixed(2) + ' ') : '') + escH(it.t3);
-      var e4Full = (it.e4v != null ? (Number(it.e4v).toFixed(2) + ' ') : '') + escH(it.e4);
-      var hyTxt = it.hy != null ? ((it.hy >= 0 ? '+' : '') + Number(it.hy).toFixed(1) + '%') : '—';
       var rs1Txt = it.rs1 != null ? ((it.rs1 >= 0 ? '+' : '') + Number(it.rs1).toFixed(1) + '%') : '—';
       var rs4Txt = it.rs4 != null ? ((it.rs4 >= 0 ? '+' : '') + Number(it.rs4).toFixed(1) + '%') : '—';
 
@@ -6571,17 +6565,6 @@ def build_full_html(
         + calcHtml
         + '<div class="rg-vade-grid">' + kvCardHtml + ovCardHtml + '</div>'
         + pillarsHtml
-        + '<div class="t5-metrics">'
-        + '  <div><span>🗓️ Haftalık:</span> <b>' + escH(it.w) + '</b></div>'
-        + '  <div><span>📅 1G EMA34 (≤%6.5):</span> <b>' + (it.e34v != null ? Number(it.e34v).toFixed(2) : '—') + '</b> · ' + escH(it.e34d) + ' ' + escH(it.e200) + '</div>'
-        + '  <div><span>🛡️ Supertrend (10,3):</span> <b>' + escH(it.st) + '</b></div>'
-        + '  <div><span>⏱️ 4S T3 / EMA34:</span> <b>' + t3Full + '</b> · ' + e4Full + '</div>'
-        + '  <div><span>⚡ MACD (4S+1G):</span> <b>' + escH(it.mc) + '</b></div>'
-        + '  <div><span>📐 ATR &amp; ADX:</span> <b>%' + (it.atr != null ? Number(it.atr).toFixed(1) : '—') + '</b> · ADX ' + escH(it.adx) + '</div>'
-        + '  <div><span>🎯 İdeal Alım Bölgesi:</span> <b>' + (it.aa != null ? Number(it.aa).toFixed(2) + ' – ' + Number(it.au).toFixed(2) + ' ₺' : '—') + '</b> (' + escH(it.gd) + ')</div>'
-        + '  <div><span>🛡️ Stop / Hedef:</span> <b>' + (it.sp != null ? Number(it.sp).toFixed(2) : '—') + '</b> (' + (it.sy != null ? Number(it.sy).toFixed(1) + '%' : '') + ') → <b>' + (it.hp != null ? Number(it.hp).toFixed(2) : '—') + '</b> (' + hyTxt + ' · ' + (it.rr != null ? it.rr : '0') + 'R)</div>'
-        + '  <div><span>📊 RSI (4S/1G) / Hacim / RS:</span> <b>' + rsiTxt + '</b> · ' + (it.hx != null ? Number(it.hx).toFixed(1) : '0') + 'x (' + (it.hm != null ? Number(it.hm).toFixed(1) : '0') + 'M ₺' + akumTxt + medTxt + ') · RS ' + (it.rs != null ? ((it.rs >= 0 ? '+' : '') + Number(it.rs).toFixed(1) + '%') : '—') + '</div>'
-        + '</div>'
         + artHtml + uyHtml
         + '<div class="rg-foot"><span>🕒 Veri: ' + escH(RG_DATA.updated_at) + ' · BIST100: ' + escH(RG_DATA.bist100_rejim) + ' (' + RG_DATA.bist100_skor + '/100)</span><span>ESC ile kapat · Yeni hisse için Ctrl+K</span></div>';
 

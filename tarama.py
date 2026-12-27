@@ -3883,35 +3883,120 @@ def _pro_v5_tek_hisse_analiz(
         else:
             giris_durum = "🟡 Kademeli"
 
-        # --- KULLANICI DOSTU TEK SATIR ÖZET (FATHERPRO İLK10 + HİSSE RÖNTGENİ ORTAK) ---
-        ozet_parca = []
+        # --- YATIRIMCI KARAR ÖZETİ (ÜST KART: TEK CÜMLE NET KARAR + GÜÇ ÇİPLERİ + RİSK/ŞART) ---
+        ozet_guc = []
         if np.isfinite(e34_d) and e34_d > 0:
-            if d_e34_uzak_pct >= 0.0:
-                e34_dur_ek = " · şişmemiş" if d_e34_uzak_pct <= 2.5 else (" · şişmiş" if d_e34_uzak_pct > 6.5 else "")
-                ozet_parca.append(f"1G EMA34 ({e34_d:.2f}) üzerinde ({d_e34_uzak_pct:+.1f}%{e34_dur_ek})")
-            else:
-                ozet_parca.append(f"1G EMA34 ({e34_d:.2f}) altında ({d_e34_uzak_pct:+.1f}%)")
-        if np.isfinite(e200_d) and e200_d > 0:
-            e200_fark_pct = (fiyat_canli - e200_d) / e200_d * 100.0
-            ozet_parca.append(
-                f"EMA200 ({e200_d:.2f}) {'üzerinde' if e200_fark_pct >= 0 else 'altında'} ({e200_fark_pct:+.1f}%)"
+            if 0.0 <= d_e34_uzak_pct <= 2.5:
+                ozet_guc.append(f"EMA34'e yapışık ({d_e34_uzak_pct:+.1f}%)")
+            elif 2.5 < d_e34_uzak_pct <= 6.5:
+                ozet_guc.append(f"EMA34 üstü ({d_e34_uzak_pct:+.1f}%)")
+        if w_t3_yesil and w_t3_ustunde and d_e200_ok:
+            ozet_guc.append("1H T3 AL & EMA200 üstü")
+        elif w_t3_yesil and w_t3_ustunde:
+            ozet_guc.append("1H T3 AL")
+        elif d_e200_ok:
+            ozet_guc.append("EMA200 üstü")
+        elif w_t3_yesil or w_t3_ustunde:
+            ozet_guc.append("1H T3 dönüşte")
+        if st4_al and std_al:
+            ozet_guc.append("4S+1G ST AL")
+        elif std_al:
+            ozet_guc.append("1G ST AL")
+        elif st4_al:
+            ozet_guc.append("4S ST AL")
+        if taze_kirilim:
+            ozet_guc.append("Taze kırılım")
+        elif retest_var:
+            ozet_guc.append("Retest onayı")
+        elif vcp_var:
+            ozet_guc.append("VCP sıkışma")
+        if rs >= 2.0:
+            ozet_guc.append(f"Endeks üstü (RS {rs:+.1f}%)")
+        if hx_eff >= 1.5:
+            ozet_guc.append(f"Hacim {hx_eff:.1f}x")
+        elif akumulasyon_ok:
+            ozet_guc.append("Akümülasyon ✓")
+        ozet_guc = ozet_guc[:4]
+
+        # Tek bakışta net aksiyon cümlesi
+        d1_kisa = f"{d1_f:.2f} ₺" if np.isfinite(d1_f) else f"{alim_alt:.2f} ₺"
+        r2_kisa = f"{r2_f:.2f} ₺" if np.isfinite(r2_f) else f"{hedef_r2_pot:.2f} ₺"
+        if hard_veto is not None and hard_veto[0] == "likidite":
+            ozet_str = (
+                f"İşlem derinliği düşük (20G medyan {d_medyan_ciro_m:.1f}M ₺ < 15M ₺) — "
+                f"teknik görünüm ne olursa olsun sığ tahtada pozisyon boyutunda temkinli olunmalı."
             )
-        if np.isfinite(w_t3_val) and w_t3_val > 0:
-            wt3_fark_pct = (fiyat_canli - w_t3_val) / w_t3_val * 100.0
-            w_tag = "AL'da" if (w_t3_yesil and w_t3_ustunde) else ("dönüşte" if (w_t3_yesil or w_t3_ustunde) else "SAT'ta")
-            ozet_parca.append(f"Haftalık T3 ({w_t3_val:.2f}) {w_tag} ({wt3_fark_pct:+.1f}%)")
-        d1_lv = sr_top5.get("d1")
-        r1_lv = sr_top5.get("r1")
-        if isinstance(d1_lv, dict) and d1_lv.get("fiyat") is not None:
-            ozet_parca.append(f"D1 desteği {float(d1_lv['fiyat']):.2f} ({float(d1_lv['pct']):+.1f}%)")
-        if isinstance(r1_lv, dict) and r1_lv.get("fiyat") is not None:
-            ozet_parca.append(f"R1 direnci {float(r1_lv['fiyat']):.2f} ({float(r1_lv['pct']):+.1f}%)")
-        ek_artilar = [
-            a for a in artilar
-            if not a.startswith("1G EMA34") and not a.startswith("Haftalık Tillson T3")
-        ]
-        ozet_parca.extend(ek_artilar[:3])
-        ozet_str = " · ".join(ozet_parca) if ozet_parca else "Çoklu zaman dilimi dengeli görünüm"
+        elif d_e34_uzak_pct < -0.5:
+            ozet_str = (
+                f"Fiyat 1G EMA34 ({e34_d:.2f} ₺) altında satıcı baskısında — "
+                f"erken dip yakalamak yerine EMA34 üstü günlük kapanışla dönüş teyidi beklenmeli."
+            )
+        elif d_e34_uzak_pct > 6.5 or (hard_veto is not None and hard_veto[0] in ("uzaklik", "tavan")):
+            ozet_str = (
+                f"Momentum güçlü ancak fiyat kısa vadede açılmış (EMA34 {d_e34_uzak_pct:+.1f}%) — "
+                f"bu seviyeden kovalamak yerine {alim_alt:.2f}–{alim_ust:.2f} ₺ bandına geri çekilme beklenmeli."
+            )
+        elif r1_izleme_aday:
+            if taze_kirilim and 0.0 <= d_e34_uzak_pct <= 2.5:
+                guc_giris = "EMA34'e yapışık taze kalkış var"
+            elif w_t3_yesil and w_t3_ustunde and rs >= 2.0:
+                guc_giris = "Haftalık T3 AL ve endeks üstü güç var"
+            elif rs >= 2.0:
+                guc_giris = "Endeks üstü göreceli güç var"
+            else:
+                guc_giris = "EMA34 üstü pozitif yapı oluşmuş"
+            ozet_str = (
+                f"{guc_giris} fakat önü yakın R1 direnciyle ({r1_f:.2f} ₺ · {rr_orani:.1f}R) daralıyor; "
+                f"{r1_f:.2f} ₺ üstü hacimli kırılımda R2 ({r2_kisa} · {rr_r2:.1f}R) yolu açılır."
+            )
+        elif durum_kod_i10 == "HAZIR":
+            ozet_str = (
+                f"Trend ve göreceli güç uyumlu, fiyat şişmemiş bölgede (EMA34 {d_e34_uzak_pct:+.1f}%) — "
+                f"{alim_alt:.2f}–{alim_ust:.2f} ₺ bandında {stop_fiyat:.2f} ₺ stoplu, {hedef_fiyat:.2f} ₺ ({rr_orani:.1f}R) hedefli kademeli alıma uygun."
+            )
+        elif durum_kod_i10 == "IZLEME" and st_her_iki_sat:
+            ozet_str = (
+                f"Haftalık/EMA34 yapısı ve R:R dengesi güçlü ({rr_orani:.1f}R) ancak Supertrend hem 4S hem 1G'de SAT'ta — "
+                f"zayıf endekste en az bir Supertrend AL teyidi beklenmeli."
+            )
+        elif durum_kod_i10 == "IZLEME":
+            ozet_str = (
+                f"Teknik görünüm olumlu ({puan}/100 · {rr_orani:.1f}R) fakat zayıf endeks savunma koşullarında ek teyit gerekiyor — "
+                f"{alim_alt:.2f}–{alim_ust:.2f} ₺ destek bandında sabırla izlenmeli."
+            )
+        elif hard_veto is None and puan >= 70 and rr_orani >= 1.8 and 0.0 <= d_e34_uzak_pct <= 4.0 and (st4_al or std_al):
+            ozet_str = (
+                f"Ana trend ve ödül/risk dengesi güçlü ({rr_orani:.1f}R) — "
+                f"{alim_alt:.2f}–{alim_ust:.2f} ₺ bandı ({stop_fiyat:.2f} ₺ stop · {hedef_fiyat:.2f} ₺ hedef) emir pususu için takip edilebilir."
+            )
+        elif hard_veto is not None and hard_veto[0] == "direnc":
+            ozet_str = (
+                f"Mevcut fiyatta üst direnç yakın olduğu için ödül/risk oranı dar ({rr_orani:.1f}R) — "
+                f"D1 desteğine ({d1_kisa}) çekilme veya direnç üstü hacimli kırılım beklenmeli."
+            )
+        else:
+            ozet_str = (
+                f"Orta vadeli trend teyidi henüz zayıf ({puan}/100) — "
+                f"net hacimli kırılım ve trend onayı oluşmadan acele edilmemeli."
+            )
+
+        # Tekrarsız risk / beklenen şart listesi
+        ozet_risk = []
+        if veto_not_i10:
+            ozet_risk.append(veto_not_i10)
+        for u_item in uyarilar[:2]:
+            u_low = u_item.lower()
+            if veto_not_i10:
+                v_low = veto_not_i10.lower()
+                if ("r1 kırılımı" in v_low or "r1 duvarı" in v_low) and ("yakın r1" in u_low or "risk/ödül oranı dar" in u_low):
+                    continue
+                if "st sat" in v_low and "supertrend" in u_low:
+                    continue
+            ozet_risk.append(u_item)
+        if (not d_e200_ok) and np.isfinite(e200_d) and e200_d > 0 and len(ozet_risk) < 3:
+            e200_pct_k = (fiyat_canli - e200_d) / e200_d * 100.0
+            if not any("ema200" in x.lower() for x in ozet_risk):
+                ozet_risk.append(f"EMA200 ({e200_d:.2f}) altında ({e200_pct_k:+.1f}%)")
 
         kayit_v5 = {
             **it,
@@ -3933,6 +4018,8 @@ def _pro_v5_tek_hisse_analiz(
             "ALIM_ALT": alim_alt,
             "ALIM_UST": alim_ust,
             "GIRIS_DURUM": giris_durum,
+            "OZET_GUC": ozet_guc,
+            "OZET_RISK": ozet_risk,
             "AKUM_OK": akumulasyon_ok,
             "W_DURUM": w_durum,
             "D_E34_DURUM": d_e34_durum,
@@ -4546,6 +4633,8 @@ def tum_bist_analiz_json_olustur(
             "vn": v_not,
             "fb1g": bool(kayit.get("_IS_FALLBACK_1G", False)),
             "oz": str(kayit.get("OZET_STR", "")),
+            "og": list(kayit.get("OZET_GUC", [])),
+            "orisk": list(kayit.get("OZET_RISK", [])),
             "art": list(kayit.get("ARTILAR", [])),
             "uy": list(kayit.get("UYARILAR", [])),
             "viz": {
@@ -4817,13 +4906,32 @@ def build_full_html(
                 else:
                     kisa_v = v_not[:24]
                 izle_alt_h = f'<div class="sub" style="color:#fcd34d;margin-top:3px;font-weight:600;" title="{html.escape(v_not, quote=True)}">{html.escape(kisa_v, quote=True)}</div>'
-            uy_html = ""
-            if v_not:
-                uy_html += f'<div class="t5-warn" style="color:#fcd34d;">{html.escape(v_not, quote=True)}</div>'
-            if uy_list:
-                uy_html += f'<div class="t5-warn">⚠️ <b>Dikkat:</b> {html.escape(" · ".join(uy_list), quote=True)}</div>'
             ozet_txt = str(it.get("OZET_STR", "")).strip() or " · ".join(it.get("ARTILAR", [])) or "Çoklu zaman dilimi dengeli görünüm"
             arti_str = html.escape(ozet_txt, quote=True)
+            oz_guc_list = list(it.get("OZET_GUC", []))
+            oz_risk_list = list(it.get("OZET_RISK", []))
+            if not oz_risk_list:
+                if v_not:
+                    oz_risk_list.append(v_not)
+                oz_risk_list.extend(uy_list)
+            oz_guc_h = (
+                '<div class="oz-chips">'
+                + "".join(f'<span class="oz-chip">✓ {html.escape(str(g), quote=True)}</span>' for g in oz_guc_list)
+                + '</div>'
+                if oz_guc_list else ""
+            )
+            oz_risk_h = (
+                f'<div class="oz-risk">⚠️ <b>Şart / Risk:</b> {html.escape(" · ".join(oz_risk_list), quote=True)}</div>'
+                if oz_risk_list else ""
+            )
+            oz_card_cls = "oz-ok" if hazir_mi else "oz-warn"
+            oz_card_html = (
+                f'<div class="oz-card {oz_card_cls}">'
+                f'<div class="oz-ttl">💡 YATIRIMCI KARAR ÖZETİ</div>'
+                f'<div class="oz-main">{arti_str}</div>'
+                f'{oz_guc_h}{oz_risk_h}'
+                f'</div>'
+            )
             st_kisa_str = html.escape(" · ".join(it.get("STRATEJILER", [])), quote=True)
             st_satir_h = f'<div class="sub" style="color:#94a3b8;margin-top:3px;line-height:1.35;">{st_kisa_str}</div>' if st_kisa_str else ""
             i10_rows += f"""
@@ -4838,12 +4946,11 @@ def build_full_html(
               <td class="num"><span class="acc-btn" id="btn-{sym_i}">▾ Detay</span></td>
             </tr>
             <tr class="acc-det" id="det-{sym_i}" style="display:none;">
-              <td colspan="8" style="padding:8px 14px 14px 14px;background:#060609;border-bottom:1px solid rgba(255,255,255,0.09);white-space:normal;">
+              <td colspan="8" style="padding:10px 14px 14px 14px;background:#060609;border-bottom:1px solid rgba(255,255,255,0.09);white-space:normal;">
+                {oz_card_html}
                 <div class="sub" style="margin:2px 0 8px;color:#94a3b8;">📊 {html.escape(str(it.get('SKOR_KIRILIM','')), quote=True)} · <span style="color:#cbd5e1;">ATR %{it['ATR_PCT']:.1f} · ADX {it['ADX_DURUM']} · Hacim {it['HACIM_X']:.1f}x ({it['HACIM_M']:.1f}M ₺{akum_ek})</span> · <span style="color:#71717a;">RS 1A:{it.get('RS_1G',0):+.1f}% / 10G:{it.get('RS_4S',0):+.1f}%</span></div>
                 <div class="i10-lad-slot" id="i10-lad-{sym_i}">{sr_strip_h}{_rr_bar_html(it['STOP_FIYAT'], it['FIYAT'], it['HEDEF_FIYAT'])}</div>
                 <div class="sub" style="margin-top:6px;color:#d4d4d8;"><b>Stratejiler:</b> {html.escape(' · '.join(it.get('STRATEJILER', [])), quote=True)}</div>
-                <div class="t5-comment" style="margin-top:6px;">💡 <b>Özet:</b> {arti_str}</div>
-                {uy_html}
                 <div class="i10-actions">
                   <button type="button" class="rg-act-btn" onclick="event.stopPropagation();openRontgen('{sym_i}')">🔬 Tam Röntgen &amp; Lot Hesapla</button>
                   <button type="button" class="wl-star-btn" data-wl-sym="{sym_i}" onclick="event.stopPropagation();toggleWatch('{sym_i}')">☆ Takibe Al</button>
@@ -5591,6 +5698,23 @@ def build_full_html(
     .t5-metrics span {{ color: var(--muted); }}
     .t5-comment {{ font-size: 12.5px; color: #e4e4e7; margin-bottom: 5px; }}
     .t5-warn {{ font-size: 11.5px; color: #fbbf24; }}
+    .oz-card {{
+      background: linear-gradient(135deg, rgba(16,22,36,.95) 0%, rgba(10,14,23,.97) 100%);
+      border: 1px solid var(--border); border-left: 3px solid #22d3ee;
+      border-radius: 11px; padding: 10px 13px; margin-bottom: 10px;
+    }}
+    .oz-card.oz-ok {{ border-left-color: #10b981; border-color: rgba(16,185,129,.28); background: linear-gradient(135deg, rgba(16,185,129,.09) 0%, rgba(10,14,23,.97) 65%); }}
+    .oz-card.oz-warn {{ border-left-color: #f59e0b; border-color: rgba(245,158,11,.28); background: linear-gradient(135deg, rgba(245,158,11,.08) 0%, rgba(10,14,23,.97) 65%); }}
+    .oz-card.oz-bad {{ border-left-color: #f43f5e; border-color: rgba(244,63,94,.28); background: linear-gradient(135deg, rgba(244,63,94,.08) 0%, rgba(10,14,23,.97) 65%); }}
+    .oz-ttl {{ font-size: 10px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; color: #94a3b8; margin-bottom: 4px; }}
+    .oz-main {{ font-size: 13px; font-weight: 600; color: #f8fafc; line-height: 1.5; }}
+    .oz-chips {{ display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }}
+    .oz-chip {{
+      font-size: 10.5px; font-weight: 700; color: #6ee7b7;
+      background: rgba(16,185,129,.12); border: 1px solid rgba(16,185,129,.30);
+      padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+    }}
+    .oz-risk {{ font-size: 11.5px; color: #fcd34d; margin-top: 7px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.06); line-height: 1.45; }}
     .mkt-card {{
       border-radius: 14px;
       border: 1px solid var(--border); border-left-width: 3px;
@@ -6480,19 +6604,36 @@ def build_full_html(
       var gpCls = it.gp > 0 ? 'dist-pos' : (it.gp < 0 ? 'dist-neg' : 'dist-flat');
 
       var dBadge = '<span class="badge b-dip">📊 TARAMA DIŞI</span>';
-      var bCls = 'info';
-      if (it.dk === 'ILK10_HAZIR') {{ dBadge = '<span class="badge b-pb">🟢 İLK10 · ALIM HAZIR</span>'; bCls = 'ok'; }}
-      else if (it.dk === 'ILK10_IZLEME') {{ dBadge = '<span class="badge b-gold">🟡 İLK10 · İZLEME</span>'; bCls = ''; }}
-      else if (it.dk === 'VETOLU' || it.dk === 'GLOBAL_DISI') {{ dBadge = '<span class="badge b-sqz">🛡️ VETOLU / FİLTRE DIŞI</span>'; bCls = ''; }}
-      else if (it.dk === 'TARAMADA') {{ dBadge = '<span class="badge b-ema">⚡ TARAMADA</span>'; bCls = 'info'; }}
+      var ozCls = 'oz-info';
+      if (it.dk === 'ILK10_HAZIR') {{ dBadge = '<span class="badge b-pb">🟢 İLK10 · ALIM HAZIR</span>'; ozCls = 'oz-ok'; }}
+      else if (it.dk === 'ILK10_IZLEME') {{ dBadge = '<span class="badge b-gold">🟡 İLK10 · İZLEME</span>'; ozCls = 'oz-warn'; }}
+      else if (it.dk === 'VETOLU' || it.dk === 'GLOBAL_DISI') {{ dBadge = '<span class="badge b-sqz">🛡️ VETOLU / FİLTRE DIŞI</span>'; ozCls = 'oz-bad'; }}
+      else if (it.dk === 'TARAMADA') {{ dBadge = '<span class="badge b-ema">⚡ TARAMADA</span>'; ozCls = 'oz-warn'; }}
+      else if (it.p >= 70 && it.e34p >= 0 && it.rr >= 1.8) {{ ozCls = 'oz-ok'; }}
+      else if (it.e34p != null && Number(it.e34p) < -0.5) {{ ozCls = 'oz-bad'; }}
 
-      var bannerTxt = '';
-      if (it.dk === 'ILK10_HAZIR') bannerTxt = '✅ Tüm sert vetoları ve Endeks Savunma kapısını geçti — FATHERPRO İLK10 ALIM HAZIR listesinde.';
-      else if (it.vn) bannerTxt = it.vn;
-      var bannerHtml = bannerTxt ? '<div class="rg-banner ' + bCls + '">' + escH(bannerTxt) + '</div>' : '';
+      var ozTxt = it.oz || ((it.art && it.art.length) ? it.art.join(' · ') : '');
+      var ogArr = Array.isArray(it.og) ? it.og : [];
+      var orArr = Array.isArray(it.orisk) ? it.orisk.slice() : [];
+      if (it.vn && it.dk === 'GLOBAL_DISI' && orArr.indexOf(it.vn) === -1) orArr.unshift(it.vn);
+      else if (!orArr.length && it.vn && it.dk !== 'TARAMA_DISI') orArr.push(it.vn);
+      if (!orArr.length && it.uy && it.uy.length) orArr = it.uy.slice();
+      var ogHtml = ogArr.length
+        ? '<div class="oz-chips">' + ogArr.map(function(g) {{ return '<span class="oz-chip">✓ ' + escH(g) + '</span>'; }}).join('') + '</div>'
+        : '';
+      var orHtml = orArr.length
+        ? '<div class="oz-risk">⚠️ <b>Şart / Risk:</b> ' + escH(orArr.join(' · ')) + '</div>'
+        : '';
+      var ozCardHtml = (ozTxt || ogHtml || orHtml)
+        ? '<div class="oz-card ' + ozCls + '">'
+          + '<div class="oz-ttl">💡 YATIRIMCI KARAR ÖZETİ</div>'
+          + (ozTxt ? '<div class="oz-main">' + escH(ozTxt) + '</div>' : '')
+          + ogHtml + orHtml
+          + '</div>'
+        : '';
 
       var trHtml = (it.tr && it.tr.length)
-        ? '<div class="sub" style="margin-bottom:10px;color:#cbd5e1;"><b>Aktif Taramalar:</b> ' + escH(it.tr.join(' · ')) + '</div>'
+        ? '<div class="sub" style="margin-bottom:8px;color:#cbd5e1;"><b>Aktif Taramalar:</b> ' + escH(it.tr.join(' · ')) + '</div>'
         : '';
 
       window.RG_ACTIVE_ITEM = it;
@@ -6509,9 +6650,6 @@ def build_full_html(
           + '</div>'
         : '';
 
-      var ozTxt = it.oz || ((it.art && it.art.length) ? it.art.join(' · ') : '');
-      var artHtml = ozTxt ? '<div class="t5-comment" style="margin-top:6px;">💡 <b>Özet:</b> ' + escH(ozTxt) + '</div>' : '';
-      var uyHtml = (it.uy && it.uy.length) ? '<div class="t5-warn">⚠️ <b>Dikkat:</b> ' + escH(it.uy.join(' · ')) + '</div>' : '';
       var rs1Txt = it.rs1 != null ? ((it.rs1 >= 0 ? '+' : '') + Number(it.rs1).toFixed(1) + '%') : '—';
       var rs4Txt = it.rs4 != null ? ((it.rs4 >= 0 ? '+' : '') + Number(it.rs4).toFixed(1) + '%') : '—';
 
@@ -6560,12 +6698,11 @@ def build_full_html(
         + '    <button type="button" class="rg-close" onclick="closeRontgen()" title="Kapat (ESC)">✕</button>'
         + '  </div>'
         + '</div>'
-        + bannerHtml + trHtml
+        + trHtml + ozCardHtml
         + chartHtml
         + calcHtml
         + '<div class="rg-vade-grid">' + kvCardHtml + ovCardHtml + '</div>'
         + pillarsHtml
-        + artHtml + uyHtml
         + '<div class="rg-foot"><span>🕒 Veri: ' + escH(RG_DATA.updated_at) + ' · BIST100: ' + escH(RG_DATA.bist100_rejim) + ' (' + RG_DATA.bist100_skor + '/100)</span><span>ESC ile kapat · Yeni hisse için Ctrl+K</span></div>';
 
       ov.classList.add('open');

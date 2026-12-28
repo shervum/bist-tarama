@@ -518,9 +518,10 @@ def _state_zamani_coz(val) -> datetime:
 
 
 def _state_ayristir(data: dict) -> tuple:
-    """Eski state.json dosyalarindan active icindeki TG_* anahtarlarini tg_state'e ayirir."""
+    """Eski state.json dosyalarindan active icindeki TG_* anahtarlarini tg_state'e ayirir, trades verisini ceker."""
     raw_active = data.get("active", {}) if isinstance(data.get("active"), dict) else {}
     raw_tg = data.get("tg_state", {}) if isinstance(data.get("tg_state"), dict) else {}
+    raw_trades = data.get("trades", {}) if isinstance(data.get("trades"), dict) else {}
 
     temiz_active = {}
     temiz_tg = dict(raw_tg)
@@ -529,11 +530,15 @@ def _state_ayristir(data: dict) -> tuple:
             temiz_tg.setdefault(k, v)
         else:
             temiz_active[k] = v
-    return temiz_active, temiz_tg
+    temiz_trades = {
+        "open": list(raw_trades.get("open", [])) if isinstance(raw_trades.get("open"), list) else [],
+        "closed": list(raw_trades.get("closed", [])) if isinstance(raw_trades.get("closed"), list) else [],
+    }
+    return temiz_active, temiz_tg, temiz_trades
 
 
 def onceki_durum_yukle() -> tuple:
-    """Yerel cache ve canli GitHub Pages state.json kaynaklarindan (active, tg_state) yukler."""
+    """Yerel cache ve canli GitHub Pages state.json kaynaklarindan (active, tg_state, trades) yukler."""
     adaylar = []
 
     if os.path.exists("state.json"):
@@ -541,10 +546,10 @@ def onceki_durum_yukle() -> tuple:
             with open("state.json", "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict) and isinstance(data.get("active"), dict):
-                act, tg_s = _state_ayristir(data)
+                act, tg_s, tr_s = _state_ayristir(data)
                 ts = _state_zamani_coz(data.get("updated_at"))
-                if ts > datetime.min or act or tg_s:
-                    adaylar.append((ts, "cache", act, tg_s))
+                if ts > datetime.min or act or tg_s or tr_s.get("open") or tr_s.get("closed"):
+                    adaylar.append((ts, "cache", act, tg_s, tr_s))
         except Exception:
             pass
 
@@ -558,18 +563,18 @@ def onceki_durum_yukle() -> tuple:
             if r.status_code == 200:
                 data = r.json()
                 if isinstance(data, dict) and isinstance(data.get("active"), dict):
-                    act, tg_s = _state_ayristir(data)
+                    act, tg_s, tr_s = _state_ayristir(data)
                     ts = _state_zamani_coz(data.get("updated_at"))
-                    if ts > datetime.min or act or tg_s:
-                        adaylar.append((ts, "pages", act, tg_s))
+                    if ts > datetime.min or act or tg_s or tr_s.get("open") or tr_s.get("closed"):
+                        adaylar.append((ts, "pages", act, tg_s, tr_s))
                 break
         except Exception:
             time.sleep(1.0)
 
     if not adaylar:
-        return {}, {}
+        return {}, {}, {"open": [], "closed": []}
     adaylar.sort(key=lambda x: x[0], reverse=True)
-    return adaylar[0][2], adaylar[0][3]
+    return adaylar[0][2], adaylar[0][3], adaylar[0][4]
 
 
 def durum_dosyasi_kaydet(
@@ -577,19 +582,228 @@ def durum_dosyasi_kaydet(
     tr_time: str,
     yol: str = "_site/state.json",
     tg_state: dict = None,
+    trades: dict = None,
 ):
-    """Aktif tarama sinyallerini ve Telegram bildirim durumunu kaydeder."""
+    """Aktif tarama sinyallerini, Telegram bildirim durumunu ve Nobetci islem gecmisini kaydeder."""
     os.makedirs(os.path.dirname(yol) or ".", exist_ok=True)
     temiz_active = {k: v for k, v in (aktif_durum or {}).items() if not str(k).startswith("TG_")}
     tgs = tg_state if isinstance(tg_state, dict) else {}
+    trs = trades if isinstance(trades, dict) else {"open": [], "closed": []}
     payload = {
         "updated_at": tr_time,
         "count": len(temiz_active),
         "active": temiz_active,
         "tg_state": tgs,
+        "trades": {
+            "open": list(trs.get("open", []))[:25],
+            "closed": list(trs.get("closed", []))[:30],
+        },
     }
     with open(yol, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
+
+
+def _nobetci_islemleri_guncelle(
+    prev_trades: dict,
+    ilk10_list: list,
+    df_1d_cache: dict,
+    fiyat_15m_map: dict,
+    tv_fiyat_map: dict,
+    tr_time: str,
+    simdi_ist: datetime,
+    son_islem_gunu=None,
+) -> tuple:
+    """
+    Alim Sonrasi Nobetci (Trade Lifecycle):
+    - FATHERPRO ILK10 'ALIM HAZIR' sinyallerini otomatik takibe alir.
+    - Her taramada Stop / T1 (kar al -> stop basabas) / Ana Hedef / Sure Doldu (25 gun) durumlarini izler.
+    - Telegram icin yeni olaylari (trade_events) dondurur.
+    """
+    bugun_d = son_islem_gunu if son_islem_gunu is not None else simdi_ist.date()
+    bugun_str = bugun_d.strftime("%d.%m.%Y")
+    prev_open = list(prev_trades.get("open", [])) if isinstance(prev_trades, dict) else []
+    prev_closed = list(prev_trades.get("closed", [])) if isinstance(prev_trades, dict) else []
+
+    new_open = []
+    new_closed = list(prev_closed)
+    events = []
+    open_syms = set()
+    closed_today_syms = {
+        str(c.get("sym", "")).strip().upper()
+        for c in prev_closed
+        if isinstance(c, dict) and str(c.get("exit_time", "")).startswith(bugun_str)
+    }
+
+    for rec in prev_open:
+        if not isinstance(rec, dict) or not rec.get("sym"):
+            continue
+        sym = str(rec["sym"]).strip().upper()
+        cp = dict(rec)
+        ep = float(cp.get("entry_price", 0.0) or 0.0)
+        sp = float(cp.get("stop", 0.0) or 0.0)
+        t1 = cp.get("t1")
+        t1 = float(t1) if (isinstance(t1, (int, float)) and np.isfinite(t1) and float(t1) > ep) else None
+        tgt = float(cp.get("target", 0.0) or 0.0)
+        t1_hit = bool(cp.get("t1_hit", False))
+        if ep <= 0 or sp <= 0 or tgt <= ep:
+            continue
+
+        # Canli fiyat + son gun High/Low
+        f15 = fiyat_15m_map.get(sym) if isinstance(fiyat_15m_map, dict) else None
+        tvi = tv_fiyat_map.get(sym) if isinstance(tv_fiyat_map, dict) else None
+        cur_p = None
+        if f15 and isinstance(f15.get("fiyat"), (int, float)) and f15["fiyat"] > 0:
+            cur_p = float(f15["fiyat"])
+        elif tvi and isinstance(tvi.get("fiyat"), (int, float)) and tvi["fiyat"] > 0:
+            cur_p = float(tvi["fiyat"])
+        df_d = df_1d_cache.get(sym) if isinstance(df_1d_cache, dict) else None
+        hi_bar = cur_p
+        lo_bar = cur_p
+        if df_d is not None and not df_d.empty:
+            if cur_p is None:
+                cur_p = float(df_d["Close"].iloc[-1])
+            # Yalnizca giris gununden sonraki veya ayni gun son barin H/L kontrolu (giris anindan onceki gunleri sayma)
+            giris_tarih_str = str(cp.get("entry_date", ""))
+            try:
+                giris_d = datetime.strptime(giris_tarih_str, "%d.%m.%Y").date()
+            except Exception:
+                giris_d = bugun_d
+            son_d = df_d.index[-1].date()
+            if son_d > giris_d:
+                son_h = float(df_d["High"].iloc[-1])
+                son_l = float(df_d["Low"].iloc[-1])
+                if np.isfinite(son_h) and son_h > 0:
+                    hi_bar = max(cur_p, son_h)
+                if np.isfinite(son_l) and son_l > 0:
+                    lo_bar = min(cur_p, son_l)
+
+        if cur_p is None or not np.isfinite(cur_p) or cur_p <= 0:
+            new_open.append(cp)
+            open_syms.add(sym)
+            continue
+
+        hi_bar = float(hi_bar if hi_bar is not None else cur_p)
+        lo_bar = float(lo_bar if lo_bar is not None else cur_p)
+        cur_pct = round((cur_p / ep - 1.0) * 100.0, 2)
+        hi_pct = round((hi_bar / ep - 1.0) * 100.0, 2)
+        cp["last_price"] = round(cur_p, 2)
+        cp["last_pct"] = cur_pct
+        cp["peak_pct"] = round(max(float(cp.get("peak_pct", 0.0) or 0.0), hi_pct, cur_pct), 2)
+
+        try:
+            giris_dt = datetime.strptime(str(cp.get("entry_date", bugun_str)), "%d.%m.%Y").date()
+            days_open = max(0, (bugun_d - giris_dt).days)
+        except Exception:
+            days_open = int(cp.get("days", 0) or 0)
+        cp["days"] = days_open
+
+        eff_stop = ep if t1_hit else sp
+        kapandi = False
+
+        # 1) Stop / T1 sonrasi basabas kontrolu
+        if lo_bar <= eff_stop or cur_p <= eff_stop:
+            kapandi = True
+            exit_p = round(eff_stop if lo_bar <= eff_stop else cur_p, 2)
+            if t1_hit and t1 is not None:
+                # %50 T1'de kar alindi + %50 basabasta kapandi
+                net_pct = round(((t1 / ep - 1.0) * 50.0) + ((exit_p / ep - 1.0) * 50.0), 2)
+                cp["status"] = "T1_BASABAS"
+                cp["exit_price"] = exit_p
+                cp["exit_pct"] = net_pct
+                cp["exit_time"] = tr_time
+                events.append({
+                    "type": "T1_BASABAS", "sym": sym, "entry": ep, "price": exit_p,
+                    "pct": net_pct, "msg": f"🛡️ <b>{sym}</b> T1 sonrası başabaş stopta kapandı (Net: {net_pct:+.1f}%)",
+                })
+            else:
+                net_pct = round((exit_p / ep - 1.0) * 100.0, 2)
+                cp["status"] = "STOP"
+                cp["exit_price"] = exit_p
+                cp["exit_pct"] = net_pct
+                cp["exit_time"] = tr_time
+                events.append({
+                    "type": "STOP", "sym": sym, "entry": ep, "price": exit_p,
+                    "pct": net_pct, "msg": f"🛑 <b>{sym}</b> STOP kırıldı ({exit_p:.2f} ₺ · {net_pct:+.1f}% · Giriş {ep:.2f})",
+                })
+        # 2) Ana Hedef kontrolu
+        elif hi_bar >= tgt or cur_p >= tgt:
+            kapandi = True
+            exit_p = round(max(tgt, cur_p), 2)
+            if t1_hit and t1 is not None:
+                net_pct = round(((t1 / ep - 1.0) * 50.0) + ((tgt / ep - 1.0) * 50.0), 2)
+            else:
+                net_pct = round((tgt / ep - 1.0) * 100.0, 2)
+            cp["status"] = "HEDEF"
+            cp["exit_price"] = exit_p
+            cp["exit_pct"] = net_pct
+            cp["exit_time"] = tr_time
+            events.append({
+                "type": "HEDEF", "sym": sym, "entry": ep, "price": exit_p,
+                "pct": net_pct, "msg": f"🏆 <b>{sym}</b> ANA HEDEFE ULAŞTI ({tgt:.2f} ₺ · {net_pct:+.1f}% · Giriş {ep:.2f})",
+            })
+        # 3) T1 ilk kar al kontrolu
+        elif (not t1_hit) and t1 is not None and (hi_bar >= t1 or cur_p >= t1):
+            t1_pct = round((t1 / ep - 1.0) * 100.0, 2)
+            cp["t1_hit"] = True
+            cp["stop_orig"] = sp
+            cp["stop"] = round(ep, 2)
+            cp["status"] = "T1_ALINDI"
+            cp["t1_time"] = tr_time
+            events.append({
+                "type": "T1", "sym": sym, "entry": ep, "price": round(t1, 2),
+                "pct": t1_pct, "msg": f"🎯 <b>{sym}</b> T1 GÖRÜLDÜ ({t1:.2f} ₺ · {t1_pct:+.1f}%) — %50 kâr al, stopu başabaşa ({ep:.2f} ₺) çek!",
+            })
+        # 4) Sure doldu (28 takvim gunu ~ 20 is gunu)
+        elif days_open >= 28:
+            kapandi = True
+            cp["status"] = "SURE_DOLDU"
+            cp["exit_price"] = round(cur_p, 2)
+            cp["exit_pct"] = cur_pct
+            cp["exit_time"] = tr_time
+
+        if kapandi:
+            new_closed.insert(0, cp)
+            closed_today_syms.add(sym)
+        else:
+            new_open.append(cp)
+            open_syms.add(sym)
+
+    # Yeni ALIM HAZIR hisseleri acik takibe al
+    for it in (ilk10_list or []):
+        if it.get("DURUM_KOD") != "HAZIR":
+            continue
+        sym = str(it["SEMBOL"]).strip().upper()
+        if sym in open_syms or sym in closed_today_syms:
+            continue
+        ep = round(float(it["FIYAT"]), 2)
+        sp = round(float(it["STOP_FIYAT"]), 2)
+        tgt = round(float(it["HEDEF_FIYAT"]), 2)
+        t1_v = it.get("T1_FIYAT")
+        t1_clean = round(float(t1_v), 2) if (isinstance(t1_v, (int, float)) and np.isfinite(t1_v) and float(t1_v) > ep) else None
+        if ep <= 0 or sp <= 0 or tgt <= ep:
+            continue
+        new_open.insert(0, {
+            "sym": sym,
+            "entry_time": tr_time,
+            "entry_date": bugun_str,
+            "entry_price": ep,
+            "stop": sp,
+            "stop_orig": sp,
+            "t1": t1_clean,
+            "target": tgt,
+            "rr": round(float(it.get("RR", 0.0)), 1),
+            "score": int(it.get("SKOR", 0)),
+            "sector": str(it.get("SEKTOR", "")),
+            "status": "ACIK",
+            "t1_hit": False,
+            "peak_pct": 0.0,
+            "last_price": ep,
+            "last_pct": 0.0,
+            "days": 0,
+        })
+        open_syms.add(sym)
+
+    return {"open": new_open[:25], "closed": new_closed[:30]}, events
 
 
 def _ilk_tespit_coz(prev_state: dict, new_state: dict, anahtar: str, tr_time: str, guncel_fiyat: float) -> tuple:
@@ -1173,6 +1387,8 @@ def xu100_bilgileri_al(
                 ov_bul_x.append(f"Ana trend güçlü: {w_lbl_t} AL'da ve {e200_lbl_t} üzerinde.")
             elif e200_ok:
                 ov_bul_x.append(f"{e200_lbl_t} üzerinde kalınsa da {w_lbl_t} {'dönüş aşamasında' if (w_yesil or w_ust) else 'SAT baskısında'}.")
+            elif w_al or w_yesil or w_ust:
+                ov_bul_x.append(f"{e200_lbl_t} altında kalınsa da {w_lbl_t} {'AL tarafında' if w_al else 'dönüş aşamasında'}.")
             else:
                 ov_bul_x.append(f"Orta vadede baskı sürüyor: {w_lbl_t} ve {e200_lbl_t} altında.")
             ov_bul_x.append(f"1G EMA34 ({e34:,.0f}) {'üstünde' if cd > e34 else 'altında'} ({e34_uzak:+.1f}%) · 1G Supertrend {'AL' if st_al else 'SAT'}.".replace(",", "."))
@@ -3092,7 +3308,7 @@ def main():
         malibaba_df = pd.DataFrame()
 
     # --- TAZE GÜNCEL FİYAT VE İLK TESPİT HAFIZASI (STATE.JSON) ---
-    prev_state, prev_tg_state = onceki_durum_yukle()
+    prev_state, prev_tg_state, prev_trades = onceki_durum_yukle()
     aday_set = set()
     if not ana_df.empty:
         aday_set.update(ana_df["SEMBOL"].astype(str).tolist())
@@ -3271,8 +3487,14 @@ def main():
 
     birlesik_map = {x["SEMBOL"]: x for x in tum_birlesik}
     malibaba_sym_set = set(malibaba_df["SEMBOL"].astype(str).str.upper()) if not malibaba_df.empty else set()
+    # Histerezis icin onceki kosuda ILK10 ALIM HAZIR olan semboller
+    prev_i10_hazir = {
+        k.split(":", 1)[1]
+        for k, v in (prev_tg_state or {}).items()
+        if k.startswith("TG_ILK10:") and isinstance(v, dict) and v.get("aktif") and v.get("durum") == "HAZIR"
+    }
     analiz_cache = {}
-    ilk10_list, veto_ozet, veto_adaylar = akilli_top5_sec(
+    ilk10_list, veto_ozet, veto_adaylar, pusu_pullback, pusu_r1 = akilli_top5_sec(
         tum_birlesik,
         skor_verisi_haritasi,
         df_1d_cache,
@@ -3282,13 +3504,69 @@ def main():
         malibaba_set=malibaba_sym_set,
         analiz_cache_out=analiz_cache,
         tv_fiyat_map=tv_fiyat_map,
+        prev_i10_hazir=prev_i10_hazir,
     )
     ilk10_hazir_cnt = sum(1 for x in ilk10_list if x.get("DURUM_KOD") == "HAZIR")
     ilk10_izle_cnt = len(ilk10_list) - ilk10_hazir_cnt
 
-    # Once analiz.json (ve Dinlenen Liderler) uret, ardindan canli HTML panelini yaz
+    # Pusu tetiklenme kontrolu (onceki kosuda PUSU_R1 veya PUSU_PB'de bekleyen hisse tetigi gecti mi?)
+    def _pusu_guncel_fiyat(sym_p: str) -> float:
+        f_p = _canli_veya(sym_p, 0.0)
+        if f_p > 0:
+            return f_p
+        tv_p = tv_fiyat_map.get(sym_p) if isinstance(tv_fiyat_map, dict) else None
+        if tv_p and isinstance(tv_p.get("fiyat"), (int, float)) and tv_p["fiyat"] > 0:
+            return float(tv_p["fiyat"])
+        df_p = df_1d_cache.get(sym_p) if isinstance(df_1d_cache, dict) else None
+        if df_p is not None and not df_p.empty:
+            v_p = float(df_p["Close"].iloc[-1])
+            if np.isfinite(v_p) and v_p > 0:
+                return v_p
+        return 0.0
+
+    pusu_events = []
+    triggered_pusu_keys = set()
+    for pk_k, pk_v in (prev_state or {}).items():
+        if not isinstance(pk_v, dict):
+            continue
+        if pk_k.startswith("PUSU_R1:"):
+            s_p = pk_k.split(":", 1)[1]
+            r1_trig = float(pk_v.get("fiyat", 0.0) or 0.0)
+            f_now_p = _pusu_guncel_fiyat(s_p)
+            if r1_trig > 0 and f_now_p >= r1_trig * 1.003:
+                pusu_events.append(f"⚡ <b>PUSU TETİKLENDİ (R1 Kırılımı):</b> <b>{s_p}</b> {r1_trig:.2f} ₺ üstüne çıktı ({f_now_p:.2f} ₺)")
+                triggered_pusu_keys.add(pk_k)
+        elif pk_k.startswith("PUSU_PB:"):
+            s_p = pk_k.split(":", 1)[1]
+            pb_ust = float(pk_v.get("fiyat", 0.0) or 0.0)
+            f_now_p = _pusu_guncel_fiyat(s_p)
+            if pb_ust > 0 and 0 < f_now_p <= pb_ust * 1.005 and f_now_p >= pb_ust * 0.94:
+                pusu_events.append(f"🎯 <b>PUSU TETİKLENDİ (Pullback Bandı):</b> <b>{s_p}</b> alım bandına çekildi ({f_now_p:.2f} ₺ ≤ {pb_ust:.2f} ₺)")
+                triggered_pusu_keys.add(pk_k)
+    for pb_it in pusu_pullback:
+        pb_k = f"PUSU_PB:{pb_it['SEMBOL']}"
+        if pb_k not in triggered_pusu_keys:
+            new_state[pb_k] = {"saat": tr_time, "fiyat": round(float(pb_it["ALIM_UST"]), 2)}
+    for r1_it in pusu_r1:
+        r1_lv_p = (r1_it.get("SR") or {}).get("r1")
+        r1_k = f"PUSU_R1:{r1_it['SEMBOL']}"
+        if r1_k not in triggered_pusu_keys and isinstance(r1_lv_p, dict) and r1_lv_p.get("fiyat"):
+            new_state[r1_k] = {"saat": tr_time, "fiyat": round(float(r1_lv_p["fiyat"]), 2)}
+
+    # Alim Sonrasi Nobetci (Acik Sinyaller & T1/Stop/Hedef takibi)
+    new_trades, trade_events = _nobetci_islemleri_guncelle(
+        prev_trades=prev_trades,
+        ilk10_list=ilk10_list,
+        df_1d_cache=df_1d_cache,
+        fiyat_15m_map=fiyat_15m_map,
+        tv_fiyat_map=tv_fiyat_map,
+        tr_time=tr_time,
+        simdi_ist=simdi_ist,
+        son_islem_gunu=son_islem_gunu,
+    )
+
+    # Once analiz.json uret, ardindan canli HTML panelini yaz
     os.makedirs("_site", exist_ok=True)
-    dinlenen_liderler = []
     try:
         analiz_n = tum_bist_analiz_json_olustur(
             bist_hisseler=bist_hisseler,
@@ -3308,11 +3586,9 @@ def main():
             kapanis_modu=kapanis_modu,
             tr_time=tr_time,
             yol="_site/analiz.json",
-            dinlenen_out=dinlenen_liderler,
         )
-        print(f"   [RONTGEN] _site/analiz.json hazir: {analiz_n}/{len(bist_hisseler)} BIST hissesi analiz edildi | Dinlenen Liderler: {len(dinlenen_liderler)}.")
+        print(f"   [RONTGEN] _site/analiz.json hazir: {analiz_n}/{len(bist_hisseler)} BIST hissesi analiz edildi | Pusu PB:{len(pusu_pullback)} R1:{len(pusu_r1)} | Nobetci Acik:{len(new_trades['open'])}.")
     except Exception as e:
-        dinlenen_liderler = []
         print(f"   [RONTGEN UYARI] analiz.json olusturulamadi (panel korundu): {e}")
 
     # --- HTML OLUŞTUR ---
@@ -3333,13 +3609,15 @@ def main():
         sektor_rs_map=sektor_rs_map,
         dusen_panel_harita=dusen_panel_harita,
         malibaba_df=malibaba_df,
-        dinlenen_liderler=dinlenen_liderler,
+        pusu_pullback=pusu_pullback,
+        pusu_r1=pusu_r1,
+        trades_data=new_trades,
     )
 
     with open("_site/index.html", "w", encoding="utf-8") as f:
         f.write(html_icerik)
 
-    # --- TELEGRAM ANLIK BİLDİRİM BOTU (YALNIZCA FATHERPRO İLK10) ---
+    # --- TELEGRAM ANLIK BİLDİRİM BOTU (FATHERPRO İLK10 + NÖBETÇİ + PUSU TETİK) ---
     try:
         telegram_bildirim_gonder(
             ilk10_list=ilk10_list,
@@ -3350,14 +3628,16 @@ def main():
             tr_time=tr_time,
             simdi_ist=simdi_ist,
             son_islem_gunu=son_islem_gunu,
+            trade_events=trade_events,
+            pusu_events=pusu_events,
         )
     except Exception as e:
         new_tg_state.clear()
         new_tg_state.update(prev_tg_state)
         print(f"[TG] Beklenmeyen hata (site ve state korundu): {e}")
 
-    durum_dosyasi_kaydet(new_state, tr_time, "_site/state.json", tg_state=new_tg_state)
-    durum_dosyasi_kaydet(new_state, tr_time, "state.json", tg_state=new_tg_state)
+    durum_dosyasi_kaydet(new_state, tr_time, "_site/state.json", tg_state=new_tg_state, trades=new_trades)
+    durum_dosyasi_kaydet(new_state, tr_time, "state.json", tg_state=new_tg_state, trades=new_trades)
 
     # --- GOOGLE E-TABLOLAR OTOMATİK AKTARIM (SADECE 14:20 & 18:27 KAPANIŞLARINDA KAYIT) ---
     google_sheets_aktar(
@@ -3378,7 +3658,7 @@ def main():
         f"Ana: {len(ana_df)} | Dusen Kirilim: {sum(len(v) for v in dk_results.values())} | "
         f"TD (1G+1H): {len(td_sonuclar)} | Karma: {len(ek_df)} | MALİBABA: {len(malibaba_df)} | "
         f"FATHERPRO İLK10: {len(ilk10_list)} (Hazir:{ilk10_hazir_cnt} / Izleme:{ilk10_izle_cnt}) "
-        f"(Veto L:{veto_ozet['likidite']} U:{veto_ozet['uzaklik']} D:{veto_ozet['direnc']} T:{veto_ozet['tavan']} Tr:{veto_ozet['trend']} E:{veto_ozet['endeks']} S:{veto_ozet['skor']})"
+        f"(Veto L:{veto_ozet['likidite']} U:{veto_ozet['uzaklik']} D:{veto_ozet['direnc']} T:{veto_ozet['tavan']} St:{veto_ozet.get('satis', 0)} Tr:{veto_ozet['trend']} E:{veto_ozet['endeks']} S:{veto_ozet['skor']})"
     )
 
 
@@ -3392,6 +3672,7 @@ def _pro_v5_tek_hisse_analiz(
     kapanis_modu: bool = False,
     mb_set: set = None,
     tv_fiyat_map: dict = None,
+    onceki_hazir: bool = False,
 ):
     """Tek bir hisse icin tam PRO v5 3-sutunlu skor, veto, destek/direnc ve islem planini hesaplar."""
     if not m or df_d is None or len(df_d) < 40:
@@ -3433,10 +3714,13 @@ def _pro_v5_tek_hisse_analiz(
             if not ciro_ser.empty:
                 d_medyan_ciro_m = float(ciro_ser.median())
         likidite_ref_m = max(htl_eff, d_ciro_m / 2.0) if kapanis_modu else htl_eff
-        if d_medyan_ciro_m < ILK10_MIN_MEDYAN_CIRO_M:
-            erken_veto = ("likidite", f"💧 Sığ Tahta (20G Medyan {d_medyan_ciro_m:.1f}M ₺ < {ILK10_MIN_MEDYAN_CIRO_M:g}M)")
+        yari_sig_uyari = False
+        if d_medyan_ciro_m < 12.0:
+            erken_veto = ("likidite", f"💧 Sığ Tahta (20G Medyan {d_medyan_ciro_m:.1f}M ₺ < 12M)")
         elif likidite_ref_m < 5.0:
             erken_veto = ("likidite", f"💧 Bugünkü Ciro Düşük ({likidite_ref_m:.1f}M ₺ < 5M)")
+        elif d_medyan_ciro_m < ILK10_MIN_MEDYAN_CIRO_M:
+            yari_sig_uyari = True
 
         tarama_fiyati = round(float(it["FIYAT"]), 2)
         f15 = fiyat_15m_map.get(sym) if isinstance(fiyat_15m_map, dict) else None
@@ -3508,12 +3792,16 @@ def _pro_v5_tek_hisse_analiz(
         getiri_5g = ((fiyat_canli / c_5g_once - 1.0) * 100.0) if c_5g_once > 0 else 0.0
 
         uzak_nedenler = []
+        t3_hizli_not = False
         if d_e34_uzak_pct > 6.5:
             uzak_nedenler.append(f"EMA34 +%{d_e34_uzak_pct:.1f}")
         if d_e34_atr > 2.2:
             uzak_nedenler.append(f"{d_e34_atr:.1f} ATR")
-        if d_t3_uzak_pct > 5.5:
+        if d_t3_uzak_pct > 8.0 or (d_t3_uzak_pct > 5.5 and (d_e34_uzak_pct > 4.5 or d_e34_atr > 1.5)):
             uzak_nedenler.append(f"T3 +%{d_t3_uzak_pct:.1f}")
+        elif d_t3_uzak_pct > 5.5:
+            # EMA34 <= %4.5 ve <= 1.5 ATR iken T3(5) hizli kopusu sert veto olmaz, kademeli giris notu olarak uyarilir
+            t3_hizli_not = True
         if getiri_5g > 14.0:
             uzak_nedenler.append(f"5G +%{getiri_5g:.1f}")
 
@@ -3945,6 +4233,8 @@ def _pro_v5_tek_hisse_analiz(
         if ema34_acik_ceza:
             _acik_det = f"+%{d_e34_uzak_pct:.1f} · {d_e34_atr:.1f} ATR" if (np.isfinite(d_e34_atr) and d_e34_atr > 1.8) else f"+%{d_e34_uzak_pct:.1f}"
             uyarilar.append(f"EMA34'ten açılmış ({_acik_det}) — düşük giriş puanı")
+        if t3_hizli_not:
+            uyarilar.append(f"1G T3'ten hızlı ayrışma (+%{d_t3_uzak_pct:.1f}) — kademeli giriş uygun")
 
         puan = int(max(0, min(100, s_trend + s_giris + s_para + div_bonus + ceza)))
         ceza_str = f" · Ceza {ceza}" if ceza < 0 else ""
@@ -3960,7 +4250,14 @@ def _pro_v5_tek_hisse_analiz(
         elif r1_izleme_aday and puan < ILK10_MIN_SKOR:
             hard_veto = ("direnc", f"🧱 R1 Duvarı ({r1_f:.2f} · {rr_orani:.1f}R / R2:{rr_r2:.1f}R)")
 
-        # --- VETO 3B: DENGELİ ENDEKS SAVUNMA MODU (A+C) + 4S+1G ST SAT KORUMASI ---
+        # Ikincil kritik veto etiketi (orn. sig tahta + dar R:R ayni anda gorunsun)
+        ikincil_veto = ""
+        if hard_veto is not None and hard_veto[0] != "direnc" and rr_orani < 1.35:
+            ikincil_veto = f"⚖️ {rr_orani:.1f}R"
+        elif hard_veto is not None and hard_veto[0] != "trend" and s_trend < 12:
+            ikincil_veto = f"📉 Trend {s_trend}"
+
+        # --- VETO 3B: DENGELİ ENDEKS SAVUNMA MODU (A+C) + 4S+1G ST SAT KORUMASI + HİSTEREZİS ---
         # Zayif endekste: en az bir Supertrend (4S veya 1G) AL olmali + RS/Skor esigi
         st_her_iki_sat = (not st4_al) and (not std_al)
         savunma_gecti = (not st_her_iki_sat) and (
@@ -3968,17 +4265,26 @@ def _pro_v5_tek_hisse_analiz(
             or (rs >= 1.5 and puan >= 78)
             or (rs >= 1.8 and puan >= 72 and a_n >= 2)
         )
+        # Onceki kosuda HAZIR olan hisse icin 4 puanlik histerezis koruma tamponu (gun ici flip-flop onleme)
+        hazir_min_skor = max(ILK10_MIN_SKOR, TOP5_MIN_SKOR - 4) if onceki_hazir else TOP5_MIN_SKOR
         endeks_takildi = bool((hard_veto is None) and endeks_zayif and not savunma_gecti)
-        skor_takildi = bool((hard_veto is None) and (not endeks_takildi) and (puan < TOP5_MIN_SKOR))
+        skor_takildi = bool((hard_veto is None) and (not endeks_takildi) and (puan < hazir_min_skor))
         if hard_veto is not None:
             veto_not_i10 = hard_veto[1]
             durum_kod_i10 = "VETO"
         elif r1_izleme_aday:
             r1_not_base = f"🧱 R1 Kırılımı Bekle ({r1_f:.2f} · R2: {rr_r2:.1f}R)"
+            if yari_sig_uyari:
+                r1_not_base += f" · 💧 Yarı-Sığ ({d_medyan_ciro_m:.1f}M)"
             if endeks_takildi:
                 r1_not_base += " · 🛡️ Endeks Savunma"
                 endeks_takildi = False
             veto_not_i10 = r1_not_base
+            durum_kod_i10 = "IZLEME"
+        elif yari_sig_uyari:
+            veto_not_i10 = f"💧 Yarı-Sığ ({d_medyan_ciro_m:.1f}M ₺ · Yarım Pozisyon)"
+            if endeks_takildi:
+                veto_not_i10 += " · 🛡️ Endeks Savunma"
             durum_kod_i10 = "IZLEME"
         elif endeks_takildi:
             eksik = []
@@ -4109,10 +4415,18 @@ def _pro_v5_tek_hisse_analiz(
                 f"erken dip yakalamak yerine EMA34 üstü günlük kapanışla dönüş teyidi beklenmeli."
             )
         elif d_e34_uzak_pct > 6.5 or (hard_veto is not None and hard_veto[0] in ("uzaklik", "tavan")):
-            ozet_str = (
-                f"Momentum güçlü ancak fiyat kısa vadede açılmış (EMA34 {d_e34_uzak_pct:+.1f}%) — "
-                f"bu seviyeden kovalamak yerine {alim_alt:.2f}–{alim_ust:.2f} ₺ bandına geri çekilme beklenmeli."
-            )
+            if d_e34_uzak_pct > 6.5:
+                ozet_str = (
+                    f"Momentum güçlü ancak fiyat kısa vadede açılmış (EMA34 {d_e34_uzak_pct:+.1f}%) — "
+                    f"bu seviyeden kovalamak yerine {alim_alt:.2f}–{alim_ust:.2f} ₺ bandına geri çekilme beklenmeli."
+                )
+            else:
+                pb_hedef_txt = f"{e34_d:.2f}–{d1_kisa}" if (np.isfinite(d1_f) and d1_f > e34_d) else f"{e34_d:.2f} ₺ (EMA34)"
+                v_det = hard_veto[1] if hard_veto else f"EMA34 {d_e34_uzak_pct:+.1f}%"
+                ozet_str = (
+                    f"Kısa vadede hızlı prim/kopuş var ({v_det}) — "
+                    f"kovalamak yerine {pb_hedef_txt} çevresine sindirme ve onay testi beklenmeli."
+                )
         elif r1_izleme_aday and hard_veto is None:
             if taze_kirilim and 0.0 <= d_e34_uzak_pct <= 2.5:
                 guc_giris = "EMA34'e yapışık taze kalkış var"
@@ -4137,15 +4451,25 @@ def _pro_v5_tek_hisse_analiz(
                     f"Bugün aktif tarama sinyali üretmese de ana trend ve ödül/risk dengesi güçlü ({rr_orani:.1f}R) — "
                     f"{alim_alt:.2f}–{alim_ust:.2f} ₺ bandı ({stop_fiyat:.2f} ₺ stop · {hedef_fiyat:.2f} ₺ hedef) emir pususu için takip edilebilir."
                 )
+        elif durum_kod_i10 == "IZLEME" and yari_sig_uyari:
+            ozet_str = (
+                f"Teknik yapı olumlu ({puan}/100 · {rr_orani:.1f}R) ancak tahta yarı-sığ ({d_medyan_ciro_m:.1f}M ₺ medyan) — "
+                f"yalnızca küçük/yarım pozisyon disipliniyle {alim_alt:.2f}–{alim_ust:.2f} ₺ bandında izlenmeli."
+            )
         elif durum_kod_i10 == "IZLEME" and st_her_iki_sat:
             ozet_str = (
                 f"Haftalık/EMA34 yapısı ve R:R dengesi güçlü ({rr_orani:.1f}R) ancak Supertrend hem 4S hem 1G'de SAT'ta — "
                 f"zayıf endekste en az bir Supertrend AL teyidi beklenmeli."
             )
-        elif durum_kod_i10 == "IZLEME":
+        elif durum_kod_i10 == "IZLEME" and endeks_takildi:
             ozet_str = (
                 f"Teknik görünüm olumlu ({puan}/100 · {rr_orani:.1f}R) fakat zayıf endeks savunma koşullarında ek teyit gerekiyor — "
                 f"{alim_alt:.2f}–{alim_ust:.2f} ₺ destek bandında sabırla izlenmeli."
+            )
+        elif durum_kod_i10 == "IZLEME":
+            ozet_str = (
+                f"Teknik yapı dengeli ({puan}/100 · {rr_orani:.1f}R) ancak ALIM HAZIR eşiğinin ({TOP5_MIN_SKOR}) hafif altında — "
+                f"{alim_alt:.2f}–{alim_ust:.2f} ₺ destek bandında hacim ve momentum artışı izlenmeli."
             )
         elif hard_veto is None and puan >= 70 and rr_orani >= 1.8 and 0.0 <= d_e34_uzak_pct <= 4.0 and (st4_al or std_al):
             ozet_str = (
@@ -4235,6 +4559,9 @@ def _pro_v5_tek_hisse_analiz(
             "HEDEF_YUZDE": round(hedef_yuzde, 2),
             "T1_FIYAT": t1_fiyat,
             "RR": round(rr_orani, 1),
+            "RR_R2": round(rr_r2, 1),
+            "IKINCIL_VETO": ikincil_veto,
+            "P52": int(round(max(0.0, min(100.0, (fiyat_canli - l52_val) / (h52_val - l52_val) * 100.0)))) if (np.isfinite(h52_val) and np.isfinite(l52_val) and h52_val > l52_val) else None,
             "MAJOR_PUSULA": major_pusula if np.isfinite(major_pusula) else None,
             "H52_VAL": round(h52_val, 2) if np.isfinite(h52_val) else None,
             "L52_VAL": round(l52_val, 2) if np.isfinite(l52_val) else None,
@@ -4281,21 +4608,24 @@ def akilli_top5_sec(
     malibaba_set: set = None,
     analiz_cache_out: dict = None,
     tv_fiyat_map: dict = None,
+    prev_i10_hazir: set = None,
 ):
     """
-    FATHERPRO İLK10 (PRO v5) — 3 SÜTUNLU 100 PUANLIK SENTEZ (SIFIR BEDAVA PUAN · SEKTÖR KOTASIZ):
+    FATHERPRO İLK10 (PRO v5) — 3 SÜTUNLU 100 PUANLIK SENTEZ + 2'Lİ EMİR PUSUSU (PULLBACK & R1 EŞİĞİ):
     1. Trend & Yapı (Haftalık T3 + EMA200 + Supertrend Çifte Kalkan)     : 30 Puan
     2. Giriş, Risk & Boşluk (EMA34/Tazelik/VCP + R:R + R1 + Mum/ATR)      : 35 Puan
     3. Para Girişi & Liderlik (Dengeli RS 1A+10G + Hacim + MACD/RSI + Aile): 35 Puan
     + Bonus: Teyitli RSI Pozitif Uyumsuzluk (+2, tavan 100)
-    + Cezalar: Üst Satış Fitili (-5), Yakın EMA200 Duvarı (-4), Yorgun Trend (-4), EMA34'ten Açılma (-3)
-    + Kalibrasyon: 10G RS ±10% tavan, >=50M ₺ ciroya en az 2 hacim puanı, Aile>=2 için dengeli savunma
+    + Histerezis: Onceki kosuda HAZIR olan hisse icin 4 puanlik koruma tamponu
     """
     i10_list = []
     veto_adaylar = []
-    veto_sayac = {"likidite": 0, "uzaklik": 0, "direnc": 0, "tavan": 0, "trend": 0, "endeks": 0, "skor": 0}
+    pusu_pullback = []
+    pusu_r1 = []
+    veto_sayac = {"likidite": 0, "uzaklik": 0, "direnc": 0, "tavan": 0, "satis": 0, "trend": 0, "endeks": 0, "skor": 0}
     mb_set = malibaba_set if isinstance(malibaba_set, set) else set()
     cache_out = analiz_cache_out if isinstance(analiz_cache_out, dict) else None
+    prev_hazir_set = prev_i10_hazir if isinstance(prev_i10_hazir, set) else set()
 
     for it in tum_birlesik:
         sym = it["SEMBOL"]
@@ -4309,6 +4639,7 @@ def akilli_top5_sec(
             kapanis_modu=kapanis_modu,
             mb_set=mb_set,
             tv_fiyat_map=tv_fiyat_map,
+            onceki_hazir=(sym in prev_hazir_set),
         )
         if res is None:
             continue
@@ -4316,9 +4647,31 @@ def akilli_top5_sec(
         if cache_out is not None:
             cache_out[sym] = (kayit_v5, hard_veto)
 
+        # 2'li Emir Pususu adaylari (yalnizca likit >= 15M ve taramadan cikmis guclu hisseler)
+        med_c = float(kayit_v5.get("MEDYAN_CIRO_M", 0.0) or 0.0)
         if hard_veto is not None:
             vk_anahtar, vk_sebep = hard_veto
-            veto_sayac["tavan" if vk_anahtar == "satis" else vk_anahtar] += 1
+            veto_sayac[vk_anahtar if vk_anahtar in veto_sayac else "tavan"] += 1
+            ik_v = str(kayit_v5.get("IKINCIL_VETO", "")).strip()
+            tam_sebep = f"{vk_sebep} · {ik_v}" if ik_v else vk_sebep
+
+            # Pullback Pususu: gitmis/primli ama likit + yuksek puan + R:R yeterli
+            if vk_anahtar in ("uzaklik", "tavan") and med_c >= ILK10_MIN_MEDYAN_CIRO_M and kayit_v5["SKOR"] >= 58 and kayit_v5["RR"] >= 1.35:
+                pusu_pullback.append(kayit_v5)
+
+            # R1 Kirilim Esigi Pususu: direnc vetosu yemis ama likit + Trend>=12 + R1 yakin + R2>=1.6R
+            r1_lv = (kayit_v5.get("SR") or {}).get("r1")
+            r1_pct_v = float(r1_lv["pct"]) if (isinstance(r1_lv, dict) and r1_lv.get("pct") is not None) else 99.0
+            if (
+                vk_anahtar == "direnc"
+                and med_c >= ILK10_MIN_MEDYAN_CIRO_M
+                and kayit_v5["SKOR"] >= 50
+                and int(kayit_v5.get("_S_TREND", 0)) >= 12
+                and 0.0 < r1_pct_v <= 4.0
+                and float(kayit_v5.get("RR_R2", 0.0)) >= 1.6
+            ):
+                pusu_r1.append(kayit_v5)
+
             if not vk_sebep.startswith("🔻"):
                 if vk_anahtar in ("uzaklik", "tavan"):
                     v_kat = "pullback"
@@ -4331,7 +4684,7 @@ def akilli_top5_sec(
                 veto_adaylar.append({
                     "SEMBOL": sym, "SKOR": kayit_v5["SKOR"], "FIYAT": kayit_v5["FIYAT"], "GUNLUK_PCT": kayit_v5["GUNLUK_PCT"],
                     "RS_FARK": kayit_v5["RS_FARK"], "GRUP_STR": kayit_v5["AILE_STR"],
-                    "SEKTOR": it.get("SEKTOR", ""), "SEBEP": vk_sebep, "KAT": v_kat,
+                    "SEKTOR": it.get("SEKTOR", ""), "SEBEP": tam_sebep, "KAT": v_kat,
                 })
             continue
 
@@ -4345,18 +4698,24 @@ def akilli_top5_sec(
 
         if kayit_v5["DURUM_KOD"] != "HAZIR":
             vn_s = str(kayit_v5.get("VETO_NOT", ""))
-            v_kat = "endeks" if vn_s.startswith("🛡️") else ("direnc" if vn_s.startswith("🧱") else "skor")
+            v_kat = "endeks" if vn_s.startswith("🛡️") else ("direnc" if vn_s.startswith("🧱") else ("likidite" if vn_s.startswith("💧") else "skor"))
             veto_adaylar.append({
                 "SEMBOL": sym, "SKOR": kayit_v5["SKOR"], "FIYAT": kayit_v5["FIYAT"], "GUNLUK_PCT": kayit_v5["GUNLUK_PCT"],
                 "RS_FARK": kayit_v5["RS_FARK"], "GRUP_STR": kayit_v5["AILE_STR"], "SEKTOR": it.get("SEKTOR", ""),
                 "SEBEP": vn_s, "KAT": v_kat,
             })
 
-    i10_list.sort(key=lambda x: (0 if x["DURUM_KOD"] == "HAZIR" else 1, -x["SKOR"], abs(x.get("E34_UZAK_PCT", 99.0)), -x["RR"], x["SEMBOL"]))
+    # Siralama: HAZIR -> -SKOR -> -RR -> -RS -> |E34| -> SEMBOL
+    i10_list.sort(key=lambda x: (0 if x["DURUM_KOD"] == "HAZIR" else 1, -x["SKOR"], -x["RR"], -x["RS_FARK"], abs(x.get("E34_UZAK_PCT", 99.0)), x["SEMBOL"]))
     secilen_ilk10 = i10_list[:max_n]
+    secilen_set = {x["SEMBOL"] for x in secilen_ilk10}
+
+    pusu_pullback.sort(key=lambda x: (-x["SKOR"], -x["RR"], -x["RS_FARK"], x["SEMBOL"]))
+    pusu_r1 = [x for x in pusu_r1 if x["SEMBOL"] not in secilen_set]
+    pusu_r1.sort(key=lambda x: (-x["SKOR"], -float(x.get("RR_R2", 0.0)), -x["RS_FARK"], x["SEMBOL"]))
 
     veto_adaylar_sirali = sorted(veto_adaylar, key=lambda x: (-x["SKOR"], -x["RS_FARK"], x["SEMBOL"]))
-    return secilen_ilk10, veto_sayac, veto_adaylar_sirali[:18]
+    return secilen_ilk10, veto_sayac, veto_adaylar_sirali[:18], pusu_pullback[:6], pusu_r1[:6]
 
 
 def _hazirla_4s_skor_metrik(df_4h: pd.DataFrame, xu100_20b: float, kapanis_modu: bool = False) -> Optional[dict]:
@@ -4665,12 +5024,10 @@ def tum_bist_analiz_json_olustur(
     kapanis_modu: bool,
     tr_time: str,
     yol: str = "_site/analiz.json",
-    dinlenen_out: list = None,
 ) -> int:
     """Tum BIST (~621) hisselerini PRO v5 motoruyla analiz edip Hisse Rontgeni arama motoru icin analiz.json uretir."""
     ilk10_durum_map = {x["SEMBOL"]: ("ILK10_HAZIR" if x.get("DURUM_KOD") == "HAZIR" else "ILK10_IZLEME") for x in ilk10_list}
     items = {}
-    dinlenen_adaylar = []
 
     for sym in bist_hisseler:
         try:
@@ -4742,16 +5099,6 @@ def tum_bist_analiz_json_olustur(
 
         v_not = g_not if g_not else str(kayit.get("VETO_NOT", "")).strip()
         if r_durum == "TARAMA_DISI":
-            if (
-                dinlenen_out is not None
-                and hard_veto is None
-                and int(kayit["SKOR"]) >= 70
-                and int(kayit.get("_S_TREND", 0)) >= 24
-                and 0.0 <= float(kayit.get("E34_UZAK_PCT", 99.0)) <= 4.0
-                and float(kayit.get("RR", 0.0)) >= 1.8
-                and (bool(kayit.get("_ST4_AL")) or bool(kayit.get("_STD_AL")))
-            ):
-                dinlenen_adaylar.append(kayit)
             if not v_not:
                 v_not = "Bugün aktif tarama sinyali üretmedi (yalnızca anlık PRO v5 röntgen analizi)."
             elif "tarama sinyali" not in v_not.lower():
@@ -4851,12 +5198,6 @@ def tum_bist_analiz_json_olustur(
             },
         }
 
-    if dinlenen_out is not None:
-        dinlenen_adaylar.sort(
-            key=lambda x: (-int(x["SKOR"]), -float(x["RS_FARK"]), abs(float(x.get("E34_UZAK_PCT", 99.0))), x["SEMBOL"])
-        )
-        dinlenen_out[:] = dinlenen_adaylar[:5]
-
     os.makedirs(os.path.dirname(yol) or ".", exist_ok=True)
     payload = {
         "updated_at": tr_time,
@@ -4878,14 +5219,16 @@ def build_full_html(
     tr_time, gecen_sure, xu100_20b, xu100_fiyat, xu100_gunluk,
     seans_durum, kaynak_kod, kapsama, hafta_ici_gecici,
     sektor_rs_map=None, dusen_panel_harita=None,
-    malibaba_df=None, dinlenen_liderler=None,
+    malibaba_df=None, pusu_pullback=None, pusu_r1=None, trades_data=None,
 ):
     yeni_set = set(yeni_girenler)
     sektor_rs_map = sektor_rs_map if isinstance(sektor_rs_map, dict) else {}
     dusen_panel_harita = dusen_panel_harita if isinstance(dusen_panel_harita, dict) else {}
     malibaba_df = malibaba_df if (malibaba_df is not None and isinstance(malibaba_df, pd.DataFrame)) else pd.DataFrame()
     ilk10_list = ilk10_list if isinstance(ilk10_list, list) else []
-    dinlenen_liderler = dinlenen_liderler if isinstance(dinlenen_liderler, list) else []
+    pusu_pullback = pusu_pullback if isinstance(pusu_pullback, list) else []
+    pusu_r1 = pusu_r1 if isinstance(pusu_r1, list) else []
+    trades_data = trades_data if isinstance(trades_data, dict) else {"open": [], "closed": []}
 
     def _rr_bar_html(stop_f, guncel_f, hedef_f) -> str:
         try:
@@ -5119,6 +5462,8 @@ def build_full_html(
                 if "R1 Kırılımı Bekle" in v_not:
                     r1_lv = sr_i.get("r1")
                     kisa_v = f"🧱 R1: {float(r1_lv['fiyat']):.2f}" if (isinstance(r1_lv, dict) and r1_lv.get("fiyat") is not None) else "🧱 R1 Bekle"
+                elif "Yarı-Sığ" in v_not:
+                    kisa_v = "💧 Yarı-Sığ (½ Poz)"
                 elif "ST SAT" in v_not:
                     kisa_v = "🛡️ 4S+1G ST SAT"
                 elif "Endeks Savunma" in v_not:
@@ -5157,10 +5502,17 @@ def build_full_html(
             st_kisa_str = html.escape(" · ".join(it.get("STRATEJILER", [])), quote=True)
             st_satir_h = f'<div class="sub" style="color:#94a3b8;margin-top:3px;line-height:1.35;">{st_kisa_str}</div>' if st_kisa_str else ""
             rr_i10_clr = "#34d399" if float(it["RR"]) >= 2.0 else ("#fbbf24" if float(it["RR"]) >= 1.5 else "#fb7185")
+            p52_v = it.get("P52")
+            p52_h = ""
+            if isinstance(p52_v, (int, float)):
+                p52_i = int(p52_v)
+                p52_clr = "#34d399" if p52_i <= 40 else ("#fbbf24" if p52_i >= 85 else "#94a3b8")
+                p52_tip = "52H Dipten Kalkış" if p52_i <= 40 else ("52H Zirve Bölgesi (Dikkat)" if p52_i >= 85 else "52H Orta Bant")
+                p52_h = f' <span class="p52-chip" style="color:{p52_clr};" title="{p52_tip}">52H %{p52_i}</span>'
             i10_rows += f"""
             <tr class="acc-row{' row-gold' if hazir_mi else ''}" data-sym="{sym_i}" onclick="toggleIlk10(event,'{sym_i}')">
               <td class="sub">{idx_i}</td>
-              <td>{make_tv_link(sym_i, 'D', 'sym-link')}{yeni_rozet(sym_i)} <span class="sub" style="display:inline;color:{e34_clr};font-weight:700;margin-left:5px;">E34 {e34_pct:+.1f}%</span><div class="sub">{sektor_etiket(sym_i)}</div></td>
+              <td>{make_tv_link(sym_i, 'D', 'sym-link')}{yeni_rozet(sym_i)} <span class="sub" style="display:inline;color:{e34_clr};font-weight:700;margin-left:5px;">E34 {e34_pct:+.1f}%</span>{p52_h}<div class="sub">{sektor_etiket(sym_i)}</div></td>
               <td class="num" style="text-align:center !important;"><b class="mono" style="font-size:15px;color:{sk_clr};">{sk_v}</b><div><span class="badge {sk_cls}" style="font-size:9.5px;padding:1px 6px;">{sk_short}</span></div></td>
               <td>{dur_badge}{izle_alt_h}</td>
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{a_pills}</div>{st_satir_h}</td>
@@ -5498,48 +5850,147 @@ def build_full_html(
     else:
         ek_tablo = '<div class="empty">🧪 Mevcut taramada Karma Tarama kriterine uyan hisse bulunamadı.</div>'
 
-    # Dinlenen Liderler (Emir Pususu — tarama disi guclu kurumsal hisseler)
-    dinlenen_html = ""
-    if dinlenen_liderler:
-        dl_cards = ""
-        for dl in dinlenen_liderler:
-            sym_d = dl["SEMBOL"]
-            dl_sk = int(dl.get("SKOR", 0))
-            dl_clr = "#a3e635" if dl_sk >= 80 else "#22d3ee"
-            dl_gp = dl.get("GUNLUK_PCT")
-            dl_gp_h = ""
-            if isinstance(dl_gp, (int, float)) and np.isfinite(dl_gp):
-                dl_gc = "dist-pos" if dl_gp > 0 else ("dist-neg" if dl_gp < 0 else "dist-flat")
-                dl_gp_h = f'<span class="{dl_gc}" style="font-size:10.5px;">{dl_gp:+.1f}%</span>'
-            dl_e34 = float(dl.get("E34_UZAK_PCT", 0.0))
-            dl_sek = sektor_etiket(sym_d)
-            dl_cards += f"""
-            <div class="dl-card" onclick="openRontgen('{sym_d}')">
+    # Tek Sepet Riski (ILK10 sektor yogunlugu uyarisi)
+    sepet_uyari_html = ""
+    if ilk10_n >= 2:
+        i10_sek_say = Counter(sektor_map.get(x["SEMBOL"], "") for x in ilk10_list if sektor_map.get(x["SEMBOL"], ""))
+        if i10_sek_say:
+            top_sek, top_cnt = i10_sek_say.most_common(1)[0]
+            sek_oran = round(top_cnt / ilk10_n * 100.0)
+            if (ilk10_n >= 3 and sek_oran >= 50) or (ilk10_n == 2 and top_cnt == 2):
+                sepet_uyari_html = (
+                    f'<div class="sepet-warn">🧩 <b>Tek Sepet Uyarısı:</b> İLK10 adaylarının <b>%{sek_oran}</b>\'i '
+                    f'({top_cnt}/{ilk10_n}) <b>{html.escape(top_sek, quote=True)}</b> sektöründe — riski tek sektöre yığmayın.</div>'
+                )
+
+    # Alim Sonrasi Nobetci (Acik Sinyaller & Son 30 Kapali Karne)
+    tr_open = list(trades_data.get("open", []))
+    tr_closed = list(trades_data.get("closed", []))
+    nobetci_html = ""
+    if tr_open or tr_closed:
+        stat_ek = ""
+        if tr_closed:
+            win_n = sum(1 for c in tr_closed if float(c.get("exit_pct", 0.0) or 0.0) > 0)
+            win_pct = round(win_n / len(tr_closed) * 100.0)
+            ort_get = round(sum(float(c.get("exit_pct", 0.0) or 0.0) for c in tr_closed) / len(tr_closed), 1)
+            og_clr = "#34d399" if ort_get >= 0 else "#fb7185"
+            stat_ek = f'<span class="dl-sub">Son {len(tr_closed)} kapalı: <b style="color:#6ee7b7;">%{win_pct} başarı</b> · Ort. <b style="color:{og_clr};">{ort_get:+.1f}%</b></span>'
+        open_cards = ""
+        for tr_r in tr_open[:8]:
+            s_t = str(tr_r["sym"])
+            ep_t = float(tr_r.get("entry_price", 0.0) or 0.0)
+            lp_t = float(tr_r.get("last_price", ep_t) or ep_t)
+            pct_t = float(tr_r.get("last_pct", 0.0) or 0.0)
+            sp_t = float(tr_r.get("stop", 0.0) or 0.0)
+            t1_t = tr_r.get("t1")
+            tg_t = float(tr_r.get("target", 0.0) or 0.0)
+            t1_hit_t = bool(tr_r.get("t1_hit", False))
+            pct_cls = "dist-pos" if pct_t > 0 else ("dist-neg" if pct_t < 0 else "dist-flat")
+            st_b = '<span class="badge b-pb" style="font-size:9.5px;padding:1px 6px;">🎯 T1 ALINDI · Başabaş</span>' if t1_hit_t else '<span class="badge b-dip" style="font-size:9.5px;padding:1px 6px;">● AÇIK</span>'
+            t1_lbl = f" · T1 {float(t1_t):.2f}" if (isinstance(t1_t, (int, float)) and not t1_hit_t) else ""
+            open_cards += f"""
+            <div class="dl-card" onclick="openRontgen('{s_t}')">
               <div class="dl-top">
-                <div style="display:flex;align-items:center;gap:5px;min-width:0;">
-                  {make_tv_link(sym_d, 'D', 'dl-sym', show_rg=False)}
-                  <button type="button" class="wl-star-btn wl-mini" data-wl-sym="{sym_d}" title="{sym_d} Takibe Al" onclick="event.stopPropagation();toggleWatch('{sym_d}')">☆</button>
+                <div style="display:flex;align-items:center;gap:5px;">
+                  {make_tv_link(s_t, 'D', 'dl-sym', show_rg=False)}
+                  {st_b}
                 </div>
-                <span class="mono" style="font-size:12px;font-weight:800;color:{dl_clr};">{dl_sk}/100</span>
+                <span class="mono {pct_cls}" style="font-size:12.5px;font-weight:800;">{pct_t:+.2f}%</span>
               </div>
               <div class="dl-meta">
-                <b class="mono" style="color:#fff;">{float(dl['FIYAT']):.2f} ₺</b> {dl_gp_h}
-                <span class="mono" style="color:#34d399;">E34 {dl_e34:+.1f}%</span>
-                <span class="mono" style="color:#67e8f9;">{float(dl['RR']):.1f}R</span>
+                <span>Giriş <b class="mono" style="color:#cbd5e1;">{ep_t:.2f}</b></span>
+                <span>Güncel <b class="mono" style="color:#fff;">{lp_t:.2f} ₺</b></span>
+                <span class="sub" style="margin:0;">{int(tr_r.get('days', 0))}g</span>
               </div>
               <div class="dl-levels">
-                <span>🎯 Band: <b>{float(dl['ALIM_ALT']):.2f}–{float(dl['ALIM_UST']):.2f} ₺</b></span>
-                <span>🛡️ {float(dl['STOP_FIYAT']):.2f} → {float(dl['HEDEF_FIYAT']):.2f}</span>
+                <span>🛡️ Stop: <b>{sp_t:.2f}</b>{t1_lbl} · 🏆 Hedef: <b>{tg_t:.2f}</b></span>
               </div>
-              {f'<div style="margin-top:4px;">{dl_sek}</div>' if dl_sek else ''}
             </div>"""
-        dinlenen_html = f"""
-        <div class="dl-wrap">
+        closed_det = ""
+        if tr_closed:
+            c_rows = ""
+            for cr in tr_closed[:12]:
+                c_pct = float(cr.get("exit_pct", 0.0) or 0.0)
+                c_cls = "dist-pos" if c_pct > 0 else ("dist-neg" if c_pct < 0 else "dist-flat")
+                c_st = str(cr.get("status", ""))
+                c_lbl = "🏆 HEDEF" if c_st == "HEDEF" else ("🛡️ T1+Başabaş" if c_st == "T1_BASABAS" else ("🛑 STOP" if c_st == "STOP" else "⏱️ Süre"))
+                c_rows += (
+                    f'<tr><td>{make_tv_link(cr["sym"], "D")}</td><td>{c_lbl}</td>'
+                    f'<td class="num">{float(cr.get("entry_price", 0)):.2f} ₺</td>'
+                    f'<td class="num">{float(cr.get("exit_price", 0)):.2f} ₺</td>'
+                    f'<td class="num {c_cls}">{c_pct:+.2f}%</td>'
+                    f'<td class="sub">{html.escape(str(cr.get("exit_time", "")), quote=True)}</td></tr>'
+                )
+            closed_det = f"""
+            <details class="drop-details" style="margin-top:8px;">
+              <summary style="color:#94a3b8;">📋 Kapanan Sinyaller ({len(tr_closed)}) — geçmişi görmek için tıkla</summary>
+              <div class="twrap" style="margin-top:6px;"><table class="tbl"><thead><tr><th>HİSSE</th><th>SONUÇ</th><th class="num">GİRİŞ</th><th class="num">ÇIKIŞ</th><th class="num">NET %</th><th>TARİH</th></tr></thead><tbody>{c_rows}</tbody></table></div>
+            </details>"""
+        nobetci_html = f"""
+        <div class="dl-wrap nob-wrap">
           <div class="dl-hdr">
-            <span>🎯 Dinlenen Liderler — Emir Pususu ({len(dinlenen_liderler)})</span>
-            <span class="dl-sub">Bugün tarama sinyali üretmedi · PRO v5 ≥70 · Trend ≥24 · 1G EMA34 +0..+4% · ≥1.8R</span>
+            <span style="color:#67e8f9;">🛡️ Alım Sonrası Nöbetçi — Açık Sinyaller ({len(tr_open)})</span>
+            {stat_ek or '<span class="dl-sub">ALIM HAZIR sinyalleri T1 (başabaş), Hedef ve Stop bazlı otomatik izlenir</span>'}
           </div>
-          <div class="dl-grid">{dl_cards}</div>
+          {f'<div class="dl-grid">{open_cards}</div>' if open_cards else '<div class="sub" style="padding:4px 0;">Henüz açık ALIM HAZIR pozisyonu yok; yeni sinyal geldiğinde otomatik izlemeye alınır.</div>'}
+          {closed_det}
+        </div>"""
+
+    # 2'li Emir Pususu (Pullback Pususu & R1 Kirilim Esiginde — yalnizca aktif taramadan cikan likit adaylar)
+    pusu_html = ""
+    if pusu_pullback or pusu_r1:
+        def _pusu_kart_uret(liste, mod: str) -> str:
+            if not liste:
+                return '<div class="sub" style="padding:8px 2px;">Bu kategoride şu an likit (≥15M ₺) pusu adayı bulunmuyor.</div>'
+            out_c = ""
+            for p_it in liste:
+                s_p = p_it["SEMBOL"]
+                sk_p = int(p_it.get("SKOR", 0))
+                sk_c = "#a3e635" if sk_p >= 75 else ("#22d3ee" if sk_p >= 65 else "#fbbf24")
+                gp_p = p_it.get("GUNLUK_PCT")
+                gp_h = f'<span class="{"dist-pos" if gp_p > 0 else ("dist-neg" if gp_p < 0 else "dist-flat")}" style="font-size:10.5px;">{gp_p:+.1f}%</span>' if isinstance(gp_p, (int, float)) and np.isfinite(gp_p) else ""
+                sek_h = sektor_etiket(s_p)
+                if mod == "pb":
+                    trg_satir = f'<span>⏳ Pullback Bandı: <b>{float(p_it["ALIM_ALT"]):.2f}–{float(p_it["ALIM_UST"]):.2f} ₺</b></span>'
+                    alt_satir = f'<span>🛡️ {float(p_it["STOP_FIYAT"]):.2f} → {float(p_it["HEDEF_FIYAT"]):.2f} ({float(p_it["RR"]):.1f}R)</span>'
+                else:
+                    r1_lv = (p_it.get("SR") or {}).get("r1") or {}
+                    r2_lv = (p_it.get("SR") or {}).get("r2") or {}
+                    r1_s = f"{float(r1_lv['fiyat']):.2f} ₺ (+{float(r1_lv.get('pct', 0)):.1f}%)" if r1_lv.get("fiyat") else "—"
+                    r2_s = f"{float(r2_lv['fiyat']):.2f} ₺" if r2_lv.get("fiyat") else "—"
+                    trg_satir = f'<span>🧱 Kırılım Tetik (R1): <b style="color:#fcd34d;">{r1_s}</b></span>'
+                    alt_satir = f'<span>🎯 R1 üstü R2: <b>{r2_s}</b> ({float(p_it.get("RR_R2", 0)):.1f}R) · Stop {float(p_it["STOP_FIYAT"]):.2f}</span>'
+                out_c += f"""
+                <div class="dl-card" onclick="openRontgen('{s_p}')">
+                  <div class="dl-top">
+                    <div style="display:flex;align-items:center;gap:5px;min-width:0;">
+                      {make_tv_link(s_p, 'D', 'dl-sym', show_rg=False)}
+                      <button type="button" class="wl-star-btn wl-mini" data-wl-sym="{s_p}" title="{s_p} Takibe Al" onclick="event.stopPropagation();toggleWatch('{s_p}')">☆</button>
+                    </div>
+                    <span class="mono" style="font-size:12px;font-weight:800;color:{sk_c};">{sk_p}/100</span>
+                  </div>
+                  <div class="dl-meta">
+                    <b class="mono" style="color:#fff;">{float(p_it['FIYAT']):.2f} ₺</b> {gp_h}
+                    <span class="mono" style="color:#94a3b8;">E34 {float(p_it.get('E34_UZAK_PCT', 0)):+.1f}%</span>
+                    <span class="mono" style="color:#67e8f9;">RS {float(p_it.get('RS_FARK', 0)):+.1f}%</span>
+                  </div>
+                  <div class="dl-levels">{trg_satir}{alt_satir}</div>
+                  {f'<div style="margin-top:4px;">{sek_h}</div>' if sek_h else ''}
+                </div>"""
+            return f'<div class="dl-grid">{out_c}</div>'
+
+        pb_aktif = bool(pusu_pullback)
+        pusu_html = f"""
+        <div class="dl-wrap pusu-wrap">
+          <div class="dl-hdr">
+            <span>🎯 Emir Pususu — Tetik Bekleyenler ({len(pusu_pullback) + len(pusu_r1)})</span>
+            <div class="pusu-tabs">
+              <button type="button" class="fbtn{' active' if pb_aktif else ''}" onclick="switchPusu('pb',this)">⏳ Pullback ({len(pusu_pullback)})</button>
+              <button type="button" class="fbtn{'' if pb_aktif else ' active'}" onclick="switchPusu('r1',this)">🧱 R1 Kırılım Eşiğinde ({len(pusu_r1)})</button>
+            </div>
+          </div>
+          <div id="pusu-pane-pb" style="display:{'block' if pb_aktif else 'none'};">{_pusu_kart_uret(pusu_pullback, 'pb')}</div>
+          <div id="pusu-pane-r1" style="display:{'none' if pb_aktif else 'block'};">{_pusu_kart_uret(pusu_r1, 'r1')}</div>
         </div>"""
 
     # Veto Cekmecesi (FATHERPRO İLK10 disindaki en yuksek puanli vetolular)
@@ -5861,6 +6312,24 @@ def build_full_html(
       border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 700; cursor: pointer;
     }}
     .wl-clear-btn:hover {{ background: rgba(244,63,94,.25); color: #fff; }}
+    .wl-io-btn {{
+      background: rgba(34,211,238,.10); border: 1px solid rgba(34,211,238,.32); color: #67e8f9;
+      border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 700; cursor: pointer;
+    }}
+    .wl-io-btn:hover {{ background: rgba(34,211,238,.25); color: #fff; }}
+    .p52-chip {{
+      display: inline-block; font-family: "JetBrains Mono", monospace; font-size: 10px; font-weight: 700;
+      background: rgba(255,255,255,.045); border: 1px solid var(--border); border-radius: 5px;
+      padding: 0.5px 5px; margin-left: 4px; vertical-align: middle;
+    }}
+    .sepet-warn {{
+      font-size: 12px; color: #fcd34d; background: rgba(245,158,11,.09);
+      border: 1px solid rgba(245,158,11,.32); border-radius: 10px; padding: 7px 12px; margin-bottom: 10px;
+    }}
+    .nob-wrap {{ border-color: rgba(34,211,238,.24); background: linear-gradient(135deg, rgba(34,211,238,.055) 0%, rgba(12,17,29,.92) 60%); }}
+    .pusu-wrap {{ border-color: rgba(245,158,11,.24); background: linear-gradient(135deg, rgba(245,158,11,.055) 0%, rgba(12,17,29,.92) 60%); }}
+    .pusu-wrap .dl-hdr {{ color: #fcd34d; align-items: center; }}
+    .pusu-tabs {{ display: flex; flex-wrap: wrap; gap: 6px; }}
     .price {{ font-weight: 700; color: #ffffff; }}
     .sub {{ font-size: 11px; color: var(--muted); margin-top: 2px; font-family: "Plus Jakarta Sans", sans-serif; }}
     .sub-t {{ font-size: 10.5px; color: var(--muted); font-family: "JetBrains Mono", monospace; font-weight: 500; }}
@@ -6248,12 +6717,14 @@ def build_full_html(
       <div class="phdr">
         <div>
           <div class="ptitle">🧠 FATHERPRO İLK10</div>
-          <div class="pmeta">🟢 Alım Hazır: <b>{ilk10_hazir_n}</b> · 🟡 İzleme: <b>{ilk10_izle_n}</b> · Satıra tıkla, detay açılsın · Veto: <b>L:{veto_ozet['likidite']} · U:{veto_ozet['uzaklik']} · D:{veto_ozet['direnc']} · T:{veto_ozet['tavan']} · Tr:{veto_ozet.get('trend', 0)} · E:{veto_ozet.get('endeks', 0)} · S:{veto_ozet.get('skor', 0)}</b></div>
+          <div class="pmeta">🟢 Alım Hazır: <b>{ilk10_hazir_n}</b> · 🟡 İzleme: <b>{ilk10_izle_n}</b> · Satıra tıkla, detay açılsın · Veto: <b>L:{veto_ozet['likidite']} · U:{veto_ozet['uzaklik']} · D:{veto_ozet['direnc']} · T:{veto_ozet['tavan']} · St:{veto_ozet.get('satis', 0)} · Tr:{veto_ozet.get('trend', 0)} · E:{veto_ozet.get('endeks', 0)} · S:{veto_ozet.get('skor', 0)}</b></div>
         </div>
         <button class="acc-toggle-all" type="button" onclick="toggleAllIlk10(this)">▾ Tümünü Aç</button>
       </div>
+      {sepet_uyari_html}
       {ilk10_tablo}
-      {dinlenen_html}
+      {nobetci_html}
+      {pusu_html}
       {veto_drawer_html}
     </section>
 
@@ -7154,6 +7625,39 @@ def build_full_html(
       var wov = document.getElementById('wl-overlay');
       if (wov && wov.classList.contains('open')) renderWatchlistBody();
     }}
+    function switchPusu(tab, btn) {{
+      var pb = document.getElementById('pusu-pane-pb');
+      var r1 = document.getElementById('pusu-pane-r1');
+      if (pb) pb.style.display = (tab === 'pb') ? 'block' : 'none';
+      if (r1) r1.style.display = (tab === 'r1') ? 'block' : 'none';
+      if (btn && btn.parentElement) {{
+        btn.parentElement.querySelectorAll('.fbtn').forEach(function(b) {{ b.classList.remove('active'); }});
+        btn.classList.add('active');
+      }}
+    }}
+    function exportWatchlist(btn) {{
+      var wl = getWatchlist();
+      if (!wl.length) return;
+      var txt = wl.join(',');
+      if (navigator.clipboard && navigator.clipboard.writeText) {{
+        navigator.clipboard.writeText(txt).then(function() {{
+          if (btn) {{ var old = btn.textContent; btn.textContent = '✓ Kopyalandı'; setTimeout(function() {{ btn.textContent = old; }}, 1600); }}
+        }}).catch(function() {{ window.prompt('Takip listen (kopyala):', txt); }});
+      }} else {{
+        window.prompt('Takip listen (kopyala):', txt);
+      }}
+    }}
+    function importWatchlist() {{
+      var raw = window.prompt('Aktarılacak hisse kodlarını virgül veya boşlukla yapıştır (örn. THYAO,ISGYO,AYGAZ):', '');
+      if (!raw) return;
+      var tokens = raw.replace(/[^A-Za-z0-9İıŞşĞğÜüÖöÇç]+/g, ' ').trim().split(' ').map(normSym).filter(function(s) {{ return s.length >= 2 && s.length <= 8 && /^[A-Z0-9]+$/.test(s); }});
+      if (!tokens.length) return;
+      var wl = getWatchlist();
+      tokens.forEach(function(s) {{ if (wl.indexOf(s) === -1) wl.push(s); }});
+      saveWatchlist(wl);
+      syncWatchUI();
+      renderWatchlistBody();
+    }}
     function clearWatchlist() {{
       saveWatchlist([]);
       syncWatchUI();
@@ -7170,14 +7674,16 @@ def build_full_html(
       var md = document.getElementById('wl-modal');
       if (!md) return;
       var wl = getWatchlist();
-      var clrBtn = wl.length ? '<button type="button" class="wl-clear-btn" onclick="clearWatchlist()">Tümünü Temizle</button>' : '';
+      var expBtn = wl.length ? '<button type="button" class="wl-io-btn" onclick="exportWatchlist(this)">📤 Kopyala</button>' : '';
+      var impBtn = '<button type="button" class="wl-io-btn" onclick="importWatchlist()">📥 İçe Aktar</button>';
+      var clrBtn = wl.length ? '<button type="button" class="wl-clear-btn" onclick="clearWatchlist()">Temizle</button>' : '';
       var hdr = '<div class="rg-hdr" style="margin-bottom:8px;padding-bottom:10px;">'
         + '<div><div class="rg-sym" style="font-size:19px;">⭐ Takip Listem (' + wl.length + ')</div>'
-        + '<div class="sub">Tarayıcıda saklanır (cihaza özel) · Canlı PRO v5 verisiyle yenilenir</div></div>'
-        + '<div style="display:flex;align-items:center;gap:8px;">' + clrBtn
+        + '<div class="sub">Tarayıcıda saklanır · 📤/📥 ile telefon↔PC arası tek tıkla taşıyabilirsin</div></div>'
+        + '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">' + expBtn + impBtn + clrBtn
         + '<button type="button" class="rg-close" onclick="closeWatchlist()" title="Kapat (ESC)">✕</button></div></div>';
       if (!wl.length) {{
-        md.innerHTML = hdr + '<div class="empty">Henüz takip listen boş. Röntgen modalında, İLK10 detayında veya Dinlenen Liderler kartlarında <b>☆ Takibe Al</b> butonuna tıklayarak hisse ekleyebilirsin.</div>';
+        md.innerHTML = hdr + '<div class="empty">Henüz takip listen boş. Röntgen modalında, İLK10 detayında veya Emir Pususu kartlarında <b>☆ Takibe Al</b> butonuna tıklayarak hisse ekleyebilir, ya da <b>📥 İçe Aktar</b> ile başka cihazdan yapıştırabilirsin.</div>';
         return;
       }}
       if (!RG_DATA || !RG_DATA.items) {{
@@ -7193,6 +7699,17 @@ def build_full_html(
       }}
       var list = wl.map(function(s) {{ return RG_DATA.items[s] || {{ s: s, p: -1, missing: true }}; }});
       list.sort(function(a, b) {{ return (b.p || 0) - (a.p || 0); }});
+      var wlSepetHtml = '';
+      if (list.length >= 3) {{
+        var secCnt = {{}};
+        list.forEach(function(it) {{ if (it.sec) secCnt[it.sec] = (secCnt[it.sec] || 0) + 1; }});
+        var topS = '', topN = 0;
+        Object.keys(secCnt).forEach(function(k) {{ if (secCnt[k] > topN) {{ topN = secCnt[k]; topS = k; }} }});
+        var sPct = Math.round((topN / list.length) * 100);
+        if (sPct >= 50) {{
+          wlSepetHtml = '<div class="sepet-warn">🧩 <b>Tek Sepet Uyarısı:</b> Takip listendeki hisselerin <b>%' + sPct + '</b>\'i (' + topN + '/' + list.length + ') <b>' + escH(topS) + '</b> sektöründe.</div>';
+        }}
+      }}
       var rows = list.map(function(it) {{
         if (it.missing) {{
           return '<div class="wl-row">'
@@ -7214,7 +7731,7 @@ def build_full_html(
           + '<button type="button" class="wl-rm" data-sym="' + escH(it.s) + '" title="Çıkar" onclick="event.stopPropagation();toggleWatch(this.dataset.sym)">✕</button>'
           + '</div>';
       }}).join('');
-      md.innerHTML = hdr + '<div class="wl-list">' + rows + '</div>'
+      md.innerHTML = hdr + wlSepetHtml + '<div class="wl-list">' + rows + '</div>'
         + '<div class="rg-foot"><span>🕒 Veri: ' + escH(RG_DATA.updated_at || '') + '</span><span>ESC ile kapat</span></div>';
     }}
     function openWatchlist() {{
@@ -7986,13 +8503,17 @@ def telegram_bildirim_gonder(
     tr_time: str,
     simdi_ist: datetime,
     son_islem_gunu=None,
+    trade_events: list = None,
+    pusu_events: list = None,
 ):
     """
-    FATHERPRO İLK10 Telegram Bildirim Motoru (Yalnızca FATHERPRO İLK10 · Sıfır Spam):
+    FATHERPRO İLK10 Telegram Bildirim Motoru (Sıfır Spam):
     1) FATHERPRO İLK10'a YENİ giren hisseler veya İZLEME -> ALIM HAZIR yükselen hisseler
-    2) BIST100 Rejim Geçişi (GÜÇLÜ / BEKLEMEDE / ZAYIF değişimi)
-    3) İş günleri 14:16-14:50 ve 18:15-19:30 (yarım günde 12:45-13:45) kapanışlarında tam FATHERPRO İLK10 özeti
+    2) Alım Sonrası Nöbetçi (T1 / Hedef / Stop olayları) ve Pusu Tetiklemeleri
+    3) BIST100 Rejim Geçişi ve 14:20 / 18:27 kapanış özetleri
     """
+    trade_events = list(trade_events or [])
+    pusu_events = list(pusu_events or [])
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_raw = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     force_tg = os.environ.get("FORCE_TG", "").strip().lower() in ("1", "true", "yes")
@@ -8085,7 +8606,7 @@ def telegram_bildirim_gonder(
     aday_tg_state["TG_CHATS"] = {"saat": chat_hash, "fiyat": 1.0}
     aday_tg_state["TG_TARIH"] = {"saat": bugun_str, "fiyat": 1.0}
 
-    if not any([yeni_i10, tam_ozet_modu, rejim_degisti]):
+    if not any([yeni_i10, tam_ozet_modu, rejim_degisti, trade_events, pusu_events]):
         new_tg_state.update(aday_tg_state)
         print(f"[TG] Yeni FATHERPRO ILK10 sinyali/ozeti yok ({len(ilk10_list)} hisse zaten bildirildi).")
         return
@@ -8106,6 +8627,10 @@ def telegram_bildirim_gonder(
         baslik = "🔔 <b>FATHERPRO İLK10 · KAPANIŞ ÖZETİ</b>"
     elif yeni_kanal_ozet:
         baslik = "📡 <b>FATHERPRO İLK10 · GÜNCEL ÖZET</b>"
+    elif trade_events and not yeni_i10:
+        baslik = "🛡️ <b>FATHERPRO NÖBETÇİ · POZİSYON UYARISI</b>"
+    elif pusu_events and not yeni_i10:
+        baslik = "⚡ <b>FATHERPRO · PUSU TETİKLENDİ</b>"
     elif rejim_degisti and not yeni_i10:
         baslik = "⚡ <b>FATHERPRO · BIST100 REJİM GEÇİŞİ</b>"
     else:
@@ -8117,16 +8642,25 @@ def telegram_bildirim_gonder(
     ]
     if rejim_degisti:
         satirlar.append(f"⚡ <b>Rejim Geçişi:</b> {_tg_html_temizle(onceki_rejim)} → <b>{_tg_html_temizle(simdiki_rejim)}</b>")
+    if trade_events:
+        satirlar.append("\n━━━ <b>🛡️ ALIM SONRASI NÖBETÇİ</b> ━━━")
+        for tev in trade_events[:6]:
+            satirlar.append(str(tev.get("msg", "")))
+    if pusu_events:
+        satirlar.append("\n━━━ <b>⚡ PUSU TETİKLERİ</b> ━━━")
+        for pev in pusu_events[:5]:
+            satirlar.append(str(pev))
 
     goster_i10 = ilk10_list if (tam_ozet_modu or rejim_degisti) else yeni_i10
-    h_say = sum(1 for x in goster_i10 if x.get("DURUM_KOD") == "HAZIR")
-    iz_say = len(goster_i10) - h_say
-    bolum_ad = (
-        f"FATHERPRO İLK10 ({len(goster_i10)} · {h_say} Hazır / {iz_say} İzleme)"
-        if (tam_ozet_modu or rejim_degisti)
-        else f"YENİ FATHERPRO İLK10 ({len(goster_i10)})"
-    )
-    satirlar.append(f"\n━━━ <b>🧠 {bolum_ad}</b> ━━━")
+    if goster_i10 or tam_ozet_modu or rejim_degisti:
+        h_say = sum(1 for x in goster_i10 if x.get("DURUM_KOD") == "HAZIR")
+        iz_say = len(goster_i10) - h_say
+        bolum_ad = (
+            f"FATHERPRO İLK10 ({len(goster_i10)} · {h_say} Hazır / {iz_say} İzleme)"
+            if (tam_ozet_modu or rejim_degisti)
+            else f"YENİ FATHERPRO İLK10 ({len(goster_i10)})"
+        )
+        satirlar.append(f"\n━━━ <b>🧠 {bolum_ad}</b> ━━━")
     if goster_i10:
         sira_map = {x["SEMBOL"]: i for i, x in enumerate(ilk10_list, start=1)}
         for it in goster_i10:
@@ -8157,7 +8691,7 @@ def telegram_bildirim_gonder(
                 f"🛡️ Stop: {it['STOP_FIYAT']:.2f} ({it['STOP_YUZDE']:.1f}%) → {t1_tg}Hedef: {it['HEDEF_FIYAT']:.2f} ({it['HEDEF_YUZDE']:+.1f}% · {it['RR']}R)\n"
                 f"📐 D1: {d1_txt} · R1: {r1_txt} · RS: {it['RS_FARK']:+.1f}% · Hacim: {it['HACIM_X']:.1f}x{v_satir}{uy_satir}"
             )
-    else:
+    elif tam_ozet_modu or rejim_degisti:
         satirlar.append("🛡️ Şu an FATHERPRO İLK10 kriterini geçen aday bulunmuyor.")
 
     satirlar.append('\n🌐 <a href="https://shervum.github.io/bist-tarama/#top5">FATHERPRO İLK10 Canlı Paneli Aç ↗</a>')

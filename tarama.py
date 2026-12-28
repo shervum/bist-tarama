@@ -3510,6 +3510,17 @@ def main():
     ilk10_izle_cnt = len(ilk10_list) - ilk10_hazir_cnt
 
     # Pusu tetiklenme kontrolu (onceki kosuda PUSU_R1 veya PUSU_PB'de bekleyen hisse tetigi gecti mi?)
+    # Ayni gun icinde TG_PUSU:* kilidi olan hisseler tekrar Telegram uyarisi atmaz (whipsaw spam korumasi)
+    force_tg_main = os.environ.get("FORCE_TG", "").strip().lower() in ("1", "true", "yes")
+    tatil_sessiz = _bist_tatil_mi(simdi_ist.date()) and not force_tg_main
+    bugun_tg_str = son_islem_gunu.strftime("%d.%m.%Y") if son_islem_gunu is not None else simdi_ist.strftime("%d.%m.%Y")
+    onceki_tg_gun = prev_tg_state.get("TG_TARIH", {}).get("saat", "") if isinstance(prev_tg_state.get("TG_TARIH"), dict) else ""
+    pusu_bildirilen_bugun = {
+        k.split(":", 1)[1]
+        for k in (prev_tg_state or {}).keys()
+        if k.startswith("TG_PUSU:") and (onceki_tg_gun == bugun_tg_str)
+    }
+
     def _pusu_guncel_fiyat(sym_p: str) -> float:
         f_p = _canli_veya(sym_p, 0.0)
         if f_p > 0:
@@ -3525,45 +3536,55 @@ def main():
         return 0.0
 
     pusu_events = []
+    pusu_tetik_anahtarlar = []
     triggered_pusu_keys = set()
-    for pk_k, pk_v in (prev_state or {}).items():
-        if not isinstance(pk_v, dict):
-            continue
-        if pk_k.startswith("PUSU_R1:"):
-            s_p = pk_k.split(":", 1)[1]
-            r1_trig = float(pk_v.get("fiyat", 0.0) or 0.0)
-            f_now_p = _pusu_guncel_fiyat(s_p)
-            if r1_trig > 0 and f_now_p >= r1_trig * 1.003:
-                pusu_events.append(f"⚡ <b>PUSU TETİKLENDİ (R1 Kırılımı):</b> <b>{s_p}</b> {r1_trig:.2f} ₺ üstüne çıktı ({f_now_p:.2f} ₺)")
-                triggered_pusu_keys.add(pk_k)
-        elif pk_k.startswith("PUSU_PB:"):
-            s_p = pk_k.split(":", 1)[1]
-            pb_ust = float(pk_v.get("fiyat", 0.0) or 0.0)
-            f_now_p = _pusu_guncel_fiyat(s_p)
-            if pb_ust > 0 and 0 < f_now_p <= pb_ust * 1.005 and f_now_p >= pb_ust * 0.94:
-                pusu_events.append(f"🎯 <b>PUSU TETİKLENDİ (Pullback Bandı):</b> <b>{s_p}</b> alım bandına çekildi ({f_now_p:.2f} ₺ ≤ {pb_ust:.2f} ₺)")
-                triggered_pusu_keys.add(pk_k)
+    if not tatil_sessiz:
+        for pk_k, pk_v in (prev_state or {}).items():
+            if not isinstance(pk_v, dict):
+                continue
+            if pk_k.startswith("PUSU_R1:"):
+                s_p = pk_k.split(":", 1)[1]
+                r1_trig = float(pk_v.get("fiyat", 0.0) or 0.0)
+                f_now_p = _pusu_guncel_fiyat(s_p)
+                if r1_trig > 0 and f_now_p >= r1_trig * 1.003:
+                    triggered_pusu_keys.add(pk_k)
+                    if pk_k not in pusu_bildirilen_bugun:
+                        pusu_events.append(f"⚡ <b>PUSU TETİKLENDİ (R1 Kırılımı):</b> <b>{s_p}</b> {r1_trig:.2f} ₺ üstüne çıktı ({f_now_p:.2f} ₺)")
+                        pusu_tetik_anahtarlar.append(pk_k)
+            elif pk_k.startswith("PUSU_PB:"):
+                s_p = pk_k.split(":", 1)[1]
+                pb_ust = float(pk_v.get("fiyat", 0.0) or 0.0)
+                f_now_p = _pusu_guncel_fiyat(s_p)
+                if pb_ust > 0 and 0 < f_now_p <= pb_ust * 1.005 and f_now_p >= pb_ust * 0.94:
+                    triggered_pusu_keys.add(pk_k)
+                    if pk_k not in pusu_bildirilen_bugun:
+                        pusu_events.append(f"🎯 <b>PUSU TETİKLENDİ (Pullback Bandı):</b> <b>{s_p}</b> alım bandına çekildi ({f_now_p:.2f} ₺ ≤ {pb_ust:.2f} ₺)")
+                        pusu_tetik_anahtarlar.append(pk_k)
     for pb_it in pusu_pullback:
         pb_k = f"PUSU_PB:{pb_it['SEMBOL']}"
-        if pb_k not in triggered_pusu_keys:
+        if pb_k not in triggered_pusu_keys and pb_k not in pusu_bildirilen_bugun:
             new_state[pb_k] = {"saat": tr_time, "fiyat": round(float(pb_it["ALIM_UST"]), 2)}
     for r1_it in pusu_r1:
         r1_lv_p = (r1_it.get("SR") or {}).get("r1")
         r1_k = f"PUSU_R1:{r1_it['SEMBOL']}"
-        if r1_k not in triggered_pusu_keys and isinstance(r1_lv_p, dict) and r1_lv_p.get("fiyat"):
+        if r1_k not in triggered_pusu_keys and r1_k not in pusu_bildirilen_bugun and isinstance(r1_lv_p, dict) and r1_lv_p.get("fiyat"):
             new_state[r1_k] = {"saat": tr_time, "fiyat": round(float(r1_lv_p["fiyat"]), 2)}
 
     # Alim Sonrasi Nobetci (Acik Sinyaller & T1/Stop/Hedef takibi)
-    new_trades, trade_events = _nobetci_islemleri_guncelle(
-        prev_trades=prev_trades,
-        ilk10_list=ilk10_list,
-        df_1d_cache=df_1d_cache,
-        fiyat_15m_map=fiyat_15m_map,
-        tv_fiyat_map=tv_fiyat_map,
-        tr_time=tr_time,
-        simdi_ist=simdi_ist,
-        son_islem_gunu=son_islem_gunu,
-    )
+    # Tatil / hafta sonu manuel test kosularinda (Telegram sessizken) pozisyon olayi sessizce yutulmasin
+    if tatil_sessiz:
+        new_trades, trade_events = prev_trades, []
+    else:
+        new_trades, trade_events = _nobetci_islemleri_guncelle(
+            prev_trades=prev_trades,
+            ilk10_list=ilk10_list,
+            df_1d_cache=df_1d_cache,
+            fiyat_15m_map=fiyat_15m_map,
+            tv_fiyat_map=tv_fiyat_map,
+            tr_time=tr_time,
+            simdi_ist=simdi_ist,
+            son_islem_gunu=son_islem_gunu,
+        )
 
     # Once analiz.json uret, ardindan canli HTML panelini yaz
     os.makedirs("_site", exist_ok=True)
@@ -3630,6 +3651,7 @@ def main():
             son_islem_gunu=son_islem_gunu,
             trade_events=trade_events,
             pusu_events=pusu_events,
+            pusu_tetik_anahtarlar=pusu_tetik_anahtarlar,
         )
     except Exception as e:
         new_tg_state.clear()
@@ -5862,6 +5884,16 @@ def build_full_html(
         ek_tablo = '<div class="empty">🧪 Mevcut taramada Karma Tarama kriterine uyan hisse bulunamadı.</div>'
 
     # Tek Sepet Riski (ILK10 sektor yogunlugu uyarisi)
+    def _tr_yuzde_ek(n: int) -> str:
+        n = int(abs(n))
+        if n == 100:
+            return "ü"
+        on_ek = {0: "ı", 10: "u", 20: "si", 30: "u", 40: "ı", 50: "si", 60: "ı", 70: "i", 80: "i", 90: "ı"}
+        bir_ek = {1: "i", 2: "si", 3: "ü", 4: "ü", 5: "i", 6: "sı", 7: "si", 8: "i", 9: "u"}
+        if n % 10 == 0:
+            return on_ek.get(n % 100, "i")
+        return bir_ek.get(n % 10, "i")
+
     sepet_uyari_html = ""
     if ilk10_n >= 2:
         i10_sek_say = Counter(sektor_map.get(x["SEMBOL"], "") for x in ilk10_list if sektor_map.get(x["SEMBOL"], ""))
@@ -5870,7 +5902,7 @@ def build_full_html(
             sek_oran = round(top_cnt / ilk10_n * 100.0)
             if (ilk10_n >= 3 and sek_oran >= 50) or (ilk10_n == 2 and top_cnt == 2):
                 sepet_uyari_html = (
-                    f'<div class="sepet-warn">🧩 <b>Tek Sepet Uyarısı:</b> İLK10 adaylarının <b>%{sek_oran}</b>\'i '
+                    f'<div class="sepet-warn">🧩 <b>Tek Sepet Uyarısı:</b> İLK10 adaylarının <b>%{sek_oran}</b>&rsquo;{_tr_yuzde_ek(sek_oran)} '
                     f'({top_cnt}/{ilk10_n}) <b>{html.escape(top_sek, quote=True)}</b> sektöründe — riski tek sektöre yığmayın.</div>'
                 )
 
@@ -7718,7 +7750,14 @@ def build_full_html(
         Object.keys(secCnt).forEach(function(k) {{ if (secCnt[k] > topN) {{ topN = secCnt[k]; topS = k; }} }});
         var sPct = Math.round((topN / list.length) * 100);
         if (sPct >= 50) {{
-          wlSepetHtml = '<div class="sepet-warn">🧩 <b>Tek Sepet Uyarısı:</b> Takip listendeki hisselerin <b>%' + sPct + '</b>&rsquo;i (' + topN + '/' + list.length + ') <b>' + escH(topS) + '</b> sektöründe.</div>';
+          var trEk = function(n) {{
+            n = Math.abs(Math.round(n));
+            if (n === 100) return 'ü';
+            var o = {{ 0:'ı', 10:'u', 20:'si', 30:'u', 40:'ı', 50:'si', 60:'ı', 70:'i', 80:'i', 90:'ı' }};
+            var b = {{ 1:'i', 2:'si', 3:'ü', 4:'ü', 5:'i', 6:'sı', 7:'si', 8:'i', 9:'u' }};
+            return (n % 10 === 0) ? (o[n % 100] || 'i') : (b[n % 10] || 'i');
+          }};
+          wlSepetHtml = '<div class="sepet-warn">🧩 <b>Tek Sepet Uyarısı:</b> Takip listendeki hisselerin <b>%' + sPct + '</b>&rsquo;' + trEk(sPct) + ' (' + topN + '/' + list.length + ') <b>' + escH(topS) + '</b> sektöründe.</div>';
         }}
       }}
       var rows = list.map(function(it) {{
@@ -8516,15 +8555,17 @@ def telegram_bildirim_gonder(
     son_islem_gunu=None,
     trade_events: list = None,
     pusu_events: list = None,
+    pusu_tetik_anahtarlar: list = None,
 ):
     """
     FATHERPRO İLK10 Telegram Bildirim Motoru (Sıfır Spam):
     1) FATHERPRO İLK10'a YENİ giren hisseler veya İZLEME -> ALIM HAZIR yükselen hisseler
-    2) Alım Sonrası Nöbetçi (T1 / Hedef / Stop olayları) ve Pusu Tetiklemeleri
+    2) Alım Sonrası Nöbetçi (T1 / Hedef / Stop olayları) ve Pusu Tetiklemeleri (günlük kilitli)
     3) BIST100 Rejim Geçişi ve 14:20 / 18:27 kapanış özetleri
     """
     trade_events = list(trade_events or [])
     pusu_events = list(pusu_events or [])
+    pusu_tetik_anahtarlar = list(pusu_tetik_anahtarlar or [])
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_raw = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     force_tg = os.environ.get("FORCE_TG", "").strip().lower() in ("1", "true", "yes")
@@ -8598,6 +8639,10 @@ def telegram_bildirim_gonder(
                 cp = dict(v)
                 cp["aktif"] = False
                 aday_tg_state[k] = cp
+            elif k.startswith("TG_PUSU:") and isinstance(v, dict):
+                aday_tg_state[k] = dict(v)
+    for pk in pusu_tetik_anahtarlar:
+        aday_tg_state[f"TG_PUSU:{pk}"] = {"saat": tr_time, "fiyat": 1.0}
 
     for it in ilk10_list:
         s = it["SEMBOL"]

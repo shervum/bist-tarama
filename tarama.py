@@ -3934,7 +3934,8 @@ def _pro_v5_tek_hisse_analiz(
         hedef_r2_pot = min(hedef_atr, r2_f * 0.995) if (np.isfinite(r2_f) and r2_f > fiyat_canli * 1.015) else hedef_atr
         if direnc_60g > fiyat_canli:
             hedef_r2_pot = min(hedef_r2_pot, direnc_60g)
-        if e200_duvar_yakin:
+        # EMA200 zaten R1 duvariyla ayni/altindaysa R1 kirilimi EMA200'u de temizler; R2 potansiyelini kilitleme
+        if e200_duvar_yakin and (not np.isfinite(r1_f) or e200_d > r1_f * 1.005):
             hedef_r2_pot = min(hedef_r2_pot, e200_d)
         rr_r2 = round((hedef_r2_pot - fiyat_canli) / risk_tl, 2)
         r1_engeli_mi = bool((not ana_trend_guclu) and np.isfinite(r1_f) and r1_f > fiyat_canli * 1.008 and hedef_fiyat <= r1_f * 0.996 + 0.02)
@@ -4655,8 +4656,18 @@ def akilli_top5_sec(
             ik_v = str(kayit_v5.get("IKINCIL_VETO", "")).strip()
             tam_sebep = f"{vk_sebep} · {ik_v}" if ik_v else vk_sebep
 
-            # Pullback Pususu: gitmis/primli ama likit + yuksek puan + R:R yeterli
-            if vk_anahtar in ("uzaklik", "tavan") and med_c >= ILK10_MIN_MEDYAN_CIRO_M and kayit_v5["SKOR"] >= 58 and kayit_v5["RR"] >= 1.35:
+            # Pullback Pususu: gitmis/primli ama likit + guclu trend + cekilme bandinda R:R yeterli
+            _pb_ust = float(kayit_v5.get("ALIM_UST", 0.0) or 0.0)
+            _pb_stp = float(kayit_v5.get("STOP_FIYAT", 0.0) or 0.0)
+            _pb_hdf = float(kayit_v5.get("HEDEF_FIYAT", 0.0) or 0.0)
+            _pb_rr = ((_pb_hdf - _pb_ust) / max(_pb_ust - _pb_stp, 0.01)) if (_pb_ust > _pb_stp > 0 and _pb_hdf > _pb_ust) else float(kayit_v5["RR"])
+            if (
+                vk_anahtar in ("uzaklik", "tavan")
+                and med_c >= ILK10_MIN_MEDYAN_CIRO_M
+                and kayit_v5["SKOR"] >= 55
+                and int(kayit_v5.get("_S_TREND", 0)) >= 15
+                and max(float(kayit_v5["RR"]), _pb_rr) >= 1.35
+            ):
                 pusu_pullback.append(kayit_v5)
 
             # R1 Kirilim Esigi Pususu: direnc vetosu yemis ama likit + Trend>=12 + R1 yakin + R2>=1.6R
@@ -7707,7 +7718,7 @@ def build_full_html(
         Object.keys(secCnt).forEach(function(k) {{ if (secCnt[k] > topN) {{ topN = secCnt[k]; topS = k; }} }});
         var sPct = Math.round((topN / list.length) * 100);
         if (sPct >= 50) {{
-          wlSepetHtml = '<div class="sepet-warn">🧩 <b>Tek Sepet Uyarısı:</b> Takip listendeki hisselerin <b>%' + sPct + '</b>\'i (' + topN + '/' + list.length + ') <b>' + escH(topS) + '</b> sektöründe.</div>';
+          wlSepetHtml = '<div class="sepet-warn">🧩 <b>Tek Sepet Uyarısı:</b> Takip listendeki hisselerin <b>%' + sPct + '</b>&rsquo;i (' + topN + '/' + list.length + ') <b>' + escH(topS) + '</b> sektöründe.</div>';
         }}
       }}
       var rows = list.map(function(it) {{

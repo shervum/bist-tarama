@@ -3356,6 +3356,111 @@ def main():
         if r1_k not in triggered_pusu_keys and r1_k not in pusu_bildirilen_bugun and isinstance(r1_lv_p, dict) and r1_lv_p.get("fiyat"):
             new_state[r1_k] = {"saat": tr_time, "fiyat": round(float(r1_lv_p["fiyat"]), 2)}
 
+    # Telegram-only İLK10 Seviye Takibi (Hedef / R1 Kırılımı / Stop — sitede sıfır yer kaplar)
+    def _ilk10_tg_seviye_takip():
+        bugun_d = son_islem_gunu if son_islem_gunu is not None else simdi_ist.date()
+        bugun_s = bugun_d.strftime("%d.%m.%Y")
+        mevcut = {
+            k: dict(v)
+            for k, v in (prev_tg_state or {}).items()
+            if k.startswith("TG_TAKIP:") and isinstance(v, dict)
+        }
+        olaylar = []
+        if not tatil_sessiz:
+            for tk_k in list(mevcut.keys()):
+                rec = mevcut[tk_k]
+                sym_t = tk_k.split(":", 1)[1]
+                giris_s = str(rec.get("tarih", bugun_s))
+                try:
+                    giris_d = datetime.strptime(giris_s, "%d.%m.%Y").date()
+                except Exception:
+                    giris_d = bugun_d
+                yas_gun = (bugun_d - giris_d).days
+                if yas_gun > 10 or (rec.get("kapandi") and yas_gun >= 1):
+                    del mevcut[tk_k]
+                    continue
+                if rec.get("kapandi"):
+                    continue
+
+                f_cur = _pusu_guncel_fiyat(sym_t)
+                if f_cur <= 0:
+                    continue
+                hi_b = f_cur
+                lo_b = f_cur
+                df_t = df_1d_cache.get(sym_t) if isinstance(df_1d_cache, dict) else None
+                if df_t is not None and not df_t.empty and df_t.index[-1].date() > giris_d:
+                    sh = float(df_t["High"].iloc[-1])
+                    sl = float(df_t["Low"].iloc[-1])
+                    if np.isfinite(sh) and sh > 0:
+                        hi_b = max(hi_b, sh)
+                    if np.isfinite(sl) and sl > 0:
+                        lo_b = min(lo_b, sl)
+
+                ep = float(rec.get("fiyat", 0.0) or 0.0)
+                hd = float(rec.get("hedef", 0.0) or 0.0)
+                sp = float(rec.get("stop", 0.0) or 0.0)
+                r1 = float(rec.get("r1", 0.0) or 0.0)
+                is_hazir = str(rec.get("durum", "HAZIR")) == "HAZIR"
+
+                if is_hazir and sp > 0 and (not rec.get("sp_ok")) and (lo_b <= sp or f_cur <= sp):
+                    pct = ((sp / ep - 1.0) * 100.0) if ep > 0 else 0.0
+                    rec["sp_ok"] = True
+                    rec["kapandi"] = True
+                    olaylar.append(f"🛑 <b>{sym_t}</b> STOP kırıldı ({sp:.2f} ₺ · {pct:+.1f}% · Giriş {ep:.2f})")
+                elif is_hazir and hd > ep > 0 and (not rec.get("hd_ok")) and (hi_b >= hd or f_cur >= hd):
+                    pct = (hd / ep - 1.0) * 100.0
+                    rec["hd_ok"] = True
+                    rec["kapandi"] = True
+                    olaylar.append(f"🎯 <b>{sym_t}</b> HEDEFE ULAŞTI ({hd:.2f} ₺ · {pct:+.1f}% · Giriş {ep:.2f})")
+                elif (
+                    r1 > 0
+                    and (not rec.get("r1_ok"))
+                    and (not is_hazir or hd <= 0 or r1 < hd * 0.99)
+                    and (hi_b >= r1 * 1.003 or f_cur >= r1 * 1.003)
+                ):
+                    pct = ((f_cur / ep - 1.0) * 100.0) if ep > 0 else 0.0
+                    rec["r1_ok"] = True
+                    if not is_hazir:
+                        rec["kapandi"] = True
+                    olaylar.append(f"🧱 <b>{sym_t}</b> R1 KIRILDI ({r1:.2f} ₺ · Güncel {f_cur:.2f} ₺ · {pct:+.1f}%)")
+
+            for it_t in ilk10_list:
+                s_t = it_t["SEMBOL"]
+                tk_k = f"TG_TAKIP:{s_t}"
+                dur_t = str(it_t.get("DURUM_KOD", "IZLEME"))
+                sr_t = it_t.get("SR") or {}
+                r1_v = float(sr_t["r1"]["fiyat"]) if (isinstance(sr_t.get("r1"), dict) and sr_t["r1"].get("fiyat")) else 0.0
+                if tk_k not in mevcut:
+                    mevcut[tk_k] = {
+                        "tarih": bugun_s,
+                        "fiyat": round(float(it_t["FIYAT"]), 2),
+                        "hedef": round(float(it_t["HEDEF_FIYAT"]), 2),
+                        "stop": round(float(it_t["STOP_FIYAT"]), 2),
+                        "r1": round(r1_v, 2),
+                        "durum": dur_t,
+                        "r1_ok": False,
+                        "hd_ok": False,
+                        "sp_ok": False,
+                        "kapandi": False,
+                    }
+                elif dur_t == "HAZIR" and mevcut[tk_k].get("durum") != "HAZIR":
+                    # IZLEME -> HAZIR yukselirse yeni giris/stop/hedef ile takibi guncelle
+                    mevcut[tk_k] = {
+                        "tarih": bugun_s,
+                        "fiyat": round(float(it_t["FIYAT"]), 2),
+                        "hedef": round(float(it_t["HEDEF_FIYAT"]), 2),
+                        "stop": round(float(it_t["STOP_FIYAT"]), 2),
+                        "r1": round(r1_v, 2),
+                        "durum": "HAZIR",
+                        "r1_ok": False,
+                        "hd_ok": False,
+                        "sp_ok": False,
+                        "kapandi": False,
+                    }
+        return mevcut, olaylar
+
+    takip_state_map, level_events = _ilk10_tg_seviye_takip()
+
     # Once analiz.json uret, ardindan canli HTML panelini yaz
     os.makedirs("_site", exist_ok=True)
     try:
@@ -3420,6 +3525,8 @@ def main():
             son_islem_gunu=son_islem_gunu,
             pusu_events=pusu_events,
             pusu_tetik_anahtarlar=pusu_tetik_anahtarlar,
+            level_events=level_events,
+            takip_state_map=takip_state_map,
         )
     except Exception as e:
         new_tg_state.clear()
@@ -8160,15 +8267,20 @@ def telegram_bildirim_gonder(
     son_islem_gunu=None,
     pusu_events: list = None,
     pusu_tetik_anahtarlar: list = None,
+    level_events: list = None,
+    takip_state_map: dict = None,
 ):
     """
     FATHERPRO İLK10 Telegram Bildirim Motoru (Sıfır Spam):
     1) FATHERPRO İLK10'a YENİ giren hisseler veya İZLEME -> ALIM HAZIR yükselen hisseler
-    2) Pusu Tetiklemeleri (günlük kilitli)
-    3) BIST100 Rejim Geçişi ve 14:20 / 18:27 kapanış özetleri
+    2) İLK10 Hedef / R1 Kırılımı / Stop uyarıları (Telegram-only, sitede yer kaplamaz)
+    3) Pusu Tetiklemeleri (günlük kilitli)
+    4) BIST100 Rejim Geçişi ve 14:20 / 18:27 kapanış özetleri
     """
     pusu_events = list(pusu_events or [])
     pusu_tetik_anahtarlar = list(pusu_tetik_anahtarlar or [])
+    level_events = list(level_events or [])
+    takip_state_map = takip_state_map if isinstance(takip_state_map, dict) else {}
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_raw = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     force_tg = os.environ.get("FORCE_TG", "").strip().lower() in ("1", "true", "yes")
@@ -8246,6 +8358,9 @@ def telegram_bildirim_gonder(
                 aday_tg_state[k] = dict(v)
     for pk in pusu_tetik_anahtarlar:
         aday_tg_state[f"TG_PUSU:{pk}"] = {"saat": tr_time, "fiyat": 1.0}
+    for tk_k, tk_v in takip_state_map.items():
+        if str(tk_k).startswith("TG_TAKIP:") and isinstance(tk_v, dict):
+            aday_tg_state[tk_k] = dict(tk_v)
 
     for it in ilk10_list:
         s = it["SEMBOL"]
@@ -8265,7 +8380,7 @@ def telegram_bildirim_gonder(
     aday_tg_state["TG_CHATS"] = {"saat": chat_hash, "fiyat": 1.0}
     aday_tg_state["TG_TARIH"] = {"saat": bugun_str, "fiyat": 1.0}
 
-    if not any([yeni_i10, tam_ozet_modu, rejim_degisti, pusu_events]):
+    if not any([yeni_i10, tam_ozet_modu, rejim_degisti, pusu_events, level_events]):
         new_tg_state.update(aday_tg_state)
         print(f"[TG] Yeni FATHERPRO ILK10 sinyali/ozeti yok ({len(ilk10_list)} hisse zaten bildirildi).")
         return
@@ -8286,6 +8401,8 @@ def telegram_bildirim_gonder(
         baslik = "🔔 <b>FATHERPRO İLK10 · KAPANIŞ ÖZETİ</b>"
     elif yeni_kanal_ozet:
         baslik = "📡 <b>FATHERPRO İLK10 · GÜNCEL ÖZET</b>"
+    elif level_events and not yeni_i10:
+        baslik = "📡 <b>FATHERPRO İLK10 · SEVİYE UYARISI</b>"
     elif pusu_events and not yeni_i10:
         baslik = "⚡ <b>FATHERPRO · PUSU TETİKLENDİ</b>"
     elif rejim_degisti and not yeni_i10:
@@ -8299,6 +8416,10 @@ def telegram_bildirim_gonder(
     ]
     if rejim_degisti:
         satirlar.append(f"⚡ <b>Rejim Geçişi:</b> {_tg_html_temizle(onceki_rejim)} → <b>{_tg_html_temizle(simdiki_rejim)}</b>")
+    if level_events:
+        satirlar.append("\n━━━ <b>📡 İLK10 SEVİYE TAKİBİ</b> ━━━")
+        for lev in level_events[:8]:
+            satirlar.append(str(lev))
     if pusu_events:
         satirlar.append("\n━━━ <b>⚡ PUSU TETİKLERİ</b> ━━━")
         for pev in pusu_events[:5]:

@@ -30,7 +30,7 @@ concurrency:
 jobs:
   tara:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     outputs:
       has_site: ${{ steps.site_check.outputs.has_site }}
 

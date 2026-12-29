@@ -5208,19 +5208,21 @@ def build_full_html(
         sk = sektor_map.get(sym, "")
         return f'<span class="sec-tag">{html.escape(str(sk), quote=True)}</span>' if sk else ""
 
-    def sym_price_pill(sym: str, fallback_fiyat=None) -> str:
+    def sym_price_pill(sym: str, fallback_fiyat=None, fallback_pct=None) -> str:
         f_v = None
         gp_v = None
         f15 = fiyat_15m_map.get(sym) if isinstance(fiyat_15m_map, dict) else None
-        if f15 and isinstance(f15.get("fiyat"), (int, float)) and np.isfinite(f15["fiyat"]) and f15["fiyat"] > 0:
-            f_v = float(f15["fiyat"])
-            gp_v = f15.get("gunluk_pct")
-        if f_v is None:
-            tv_it_p = tv_fiyat_map.get(sym)
-            if tv_it_p and isinstance(tv_it_p.get("fiyat"), (int, float)) and np.isfinite(tv_it_p["fiyat"]) and tv_it_p["fiyat"] > 0:
+        if f15:
+            if isinstance(f15.get("fiyat"), (int, float)) and np.isfinite(f15["fiyat"]) and f15["fiyat"] > 0:
+                f_v = float(f15["fiyat"])
+            if isinstance(f15.get("gunluk_pct"), (int, float)) and np.isfinite(f15["gunluk_pct"]):
+                gp_v = float(f15["gunluk_pct"])
+        tv_it_p = tv_fiyat_map.get(sym)
+        if tv_it_p:
+            if f_v is None and isinstance(tv_it_p.get("fiyat"), (int, float)) and np.isfinite(tv_it_p["fiyat"]) and tv_it_p["fiyat"] > 0:
                 f_v = float(tv_it_p["fiyat"])
-                if gp_v is None:
-                    gp_v = tv_it_p.get("gunluk_pct")
+            if gp_v is None and isinstance(tv_it_p.get("gunluk_pct"), (int, float)) and np.isfinite(tv_it_p["gunluk_pct"]):
+                gp_v = float(tv_it_p["gunluk_pct"])
         if f_v is None and fallback_fiyat is not None:
             try:
                 fb_f = float(fallback_fiyat)
@@ -5228,18 +5230,26 @@ def build_full_html(
                     f_v = fb_f
             except Exception:
                 pass
-        if f_v is None:
+        if gp_v is None and fallback_pct is not None:
+            try:
+                fb_p = float(fallback_pct)
+                if np.isfinite(fb_p):
+                    gp_v = fb_p
+            except Exception:
+                pass
+        if gp_v is None:
             return ""
-        cls = "sym-px"
-        tip = "Güncel fiyat"
-        if isinstance(gp_v, (int, float)) and np.isfinite(gp_v):
-            gp_f = float(gp_v)
-            if gp_f > 0:
-                cls = "sym-px up"
-            elif gp_f < 0:
-                cls = "sym-px dn"
-            tip = f"Güncel fiyat (Gün: {gp_f:+.2f}%)"
-        return f' <span class="{cls}" title="{tip}">{f_v:.2f} ₺</span>'
+        if abs(gp_v) < 0.005:
+            cls = "sym-px"
+            txt = "0.00%"
+        elif gp_v > 0:
+            cls = "sym-px up"
+            txt = f"+{gp_v:.2f}%"
+        else:
+            cls = "sym-px dn"
+            txt = f"{gp_v:.2f}%"
+        tip = f"Günlük değişim · Güncel: {f_v:.2f} ₺" if f_v is not None else "Günlük değişim"
+        return f' <span class="{cls}" title="{tip}">{txt}</span>'
 
     def sr_etiket_fmt(lv: dict, endeks_mi: bool = False) -> str:
         if not lv:
@@ -5481,7 +5491,7 @@ def build_full_html(
             i10_rows += f"""
             <tr class="acc-row{' row-gold' if hazir_mi else ''}" data-sym="{sym_i}" onclick="toggleIlk10(event,'{sym_i}')">
               <td class="sub">{idx_i}</td>
-              <td>{make_tv_link(sym_i, 'D', 'sym-link')}{sym_price_pill(sym_i, float(it['FIYAT']))}{yeni_rozet(sym_i)}<div class="sub i10-sub-meta"><span style="color:{e34_clr};font-weight:700;">E34 {e34_pct:+.1f}%</span>{p52_h}{sektor_etiket(sym_i)}</div></td>
+              <td><div class="sym-top-row">{make_tv_link(sym_i, 'D', 'sym-link')}{sym_price_pill(sym_i, float(it['FIYAT']), it.get('GUNLUK_PCT'))}{yeni_rozet(sym_i)}</div><div class="sub i10-sub-meta"><span style="color:{e34_clr};font-weight:700;">E34 {e34_pct:+.1f}%</span>{p52_h}{sektor_etiket(sym_i)}</div></td>
               <td class="num" style="text-align:center !important;"><b class="mono" style="font-size:15px;color:{sk_clr};">{sk_v}</b><div><span class="badge {sk_cls}" style="font-size:9.5px;padding:1px 6px;">{sk_short}</span></div></td>
               <td>{dur_badge}{izle_alt_h}</td>
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{a_pills}</div>{st_satir_h}</td>
@@ -5505,7 +5515,7 @@ def build_full_html(
         <div class="twrap" id="ortak">
           <table class="tbl" id="i10tbl">
             <thead><tr>
-              <th>#</th><th>HİSSE / FİYAT</th><th class="num" style="text-align:center !important;">SKOR</th><th>DURUM</th>
+              <th>#</th><th>HİSSE / GÜN %</th><th class="num" style="text-align:center !important;">SKOR</th><th>DURUM</th>
               <th>AİLE / TARAMA</th><th class="num">TARAMA / GÜNCEL</th><th class="num">R:R</th><th class="num">DETAY</th>
             </tr></thead>
             <tbody>{i10_rows}</tbody>
@@ -5925,7 +5935,7 @@ def build_full_html(
             v_rows += f"""
             <tr data-sym="{va['SEMBOL']}" data-kat="{v_kat_disp}">
               <td class="sub">{vi}</td>
-              <td>{make_tv_link(va['SEMBOL'])}{sym_price_pill(va['SEMBOL'], va['FIYAT'])} {sektor_etiket(va['SEMBOL'])}</td>
+              <td>{make_tv_link(va['SEMBOL'])}{sym_price_pill(va['SEMBOL'], va['FIYAT'], va.get('GUNLUK_PCT'))} {sektor_etiket(va['SEMBOL'])}</td>
               <td class="num"><b>{v_sk}</b></td>
               <td class="num">{va['FIYAT']:.2f} ₺{v_gp_h}</td>
               <td class="num {'dist-pos' if va['RS_FARK']>=0 else 'dist-neg'}">{va['RS_FARK']:+.1f}%</td>
@@ -6157,6 +6167,7 @@ def build_full_html(
     }}
     .sym-px.up {{ color: #6ee7b7; background: rgba(16,185,129,.11); border-color: rgba(16,185,129,.30); }}
     .sym-px.dn {{ color: #fda4af; background: rgba(244,63,94,.11); border-color: rgba(244,63,94,.30); }}
+    .sym-top-row {{ display: inline-flex; align-items: center; gap: 2px; flex-wrap: nowrap; white-space: nowrap; }}
     .i10-sub-meta {{ display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; margin-top: 4px; }}
     .i10-sub-meta .sec-tag, .i10-sub-meta .p52-chip {{ margin-left: 0; }}
     .rg-mini-btn {{

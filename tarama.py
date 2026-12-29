@@ -2237,7 +2237,8 @@ def motor_malibaba(df_1d: pd.DataFrame, gunluk_pct=None, xu100_20g_1d: float = 0
     hedef_60_pct = round(max(0.0, (hi_60g - c) / c * 100.0), 1) if (np.isfinite(hi_60g) and hi_60g > 0) else 0.0
     rr_60g = round(hedef_60_pct / risk_pct, 1) if risk_pct > 0.5 else 0.0
 
-    ema200_ustu = bool(np.isfinite(e200) and e200 > 0 and c > e200)
+    e200_var = bool(np.isfinite(e200) and e200 > 0)
+    ema200_ustu = bool(e200_var and c > e200)
     ema50_ustu = bool(np.isfinite(e50) and e50 > 0 and c > e50)
     e50_mesafe_pct = round((e50 / c - 1.0) * 100.0, 1) if (np.isfinite(e50) and e50 > 0) else 0.0
     e50_duvar_yakin = bool((not ema50_ustu) and 0.0 < e50_mesafe_pct < 2.0)
@@ -2247,9 +2248,9 @@ def motor_malibaba(df_1d: pd.DataFrame, gunluk_pct=None, xu100_20g_1d: float = 0
     elif ema200_ustu:
         trend_not = f"EMA200✓ · E50 +{e50_mesafe_pct:.1f}%"
     elif ema50_ustu:
-        trend_not = "EMA50✓ · E200 altı"
+        trend_not = "EMA50✓ · E200 altı" if e200_var else "EMA50✓ · E200 veri az"
     else:
-        trend_not = f"E50 +{e50_mesafe_pct:.1f}% · E200 altı"
+        trend_not = f"E50 +{e50_mesafe_pct:.1f}% · {'E200 altı' if e200_var else 'E200 veri az'}"
 
     # Taban Puan (0..80; +20 diger panel onayindan main() icinde eklenir)
     p_macd = 20 if macd_al else 0
@@ -2696,6 +2697,7 @@ def main():
     elenen_aylik_30 = 0
     elenen_likidite = 0
     elenen_bolunme = 0
+    bolunme_suphe_set = set()
 
     min_bar_4h = max(max(EMA_PERIYOTLARI), ANA_FIBO_PERIYOT, 35) + 15
 
@@ -2747,6 +2749,7 @@ def main():
                     yf_pct_calc = (tv_c / yf_prev_c - 1.0) * 100.0
                     if abs(float(tv_chg_v) - yf_pct_calc) > 15.0:
                         elenen_bolunme += 1
+                        bolunme_suphe_set.add(sym)
                         print(f"   [BOLUNME UYARI] {sym}: TV {float(tv_chg_v):+.1f}% vs YF {yf_pct_calc:+.1f}% — veri gecis suphesiyle bu tur atlandi.")
                         continue
 
@@ -3330,21 +3333,25 @@ def main():
                 continue
             if pk_k.startswith("PUSU_R1:"):
                 s_p = pk_k.split(":", 1)[1]
+                if s_p in bolunme_suphe_set:
+                    continue
                 r1_trig = float(pk_v.get("fiyat", 0.0) or 0.0)
                 f_now_p = _pusu_guncel_fiyat(s_p)
                 if r1_trig > 0 and f_now_p >= r1_trig * 1.003:
                     triggered_pusu_keys.add(pk_k)
                     if pk_k not in pusu_bildirilen_bugun:
-                        pusu_events.append(f"⚡ <b>PUSU TETİKLENDİ (R1 Kırılımı):</b> <b>{s_p}</b> {r1_trig:.2f} ₺ üstüne çıktı ({f_now_p:.2f} ₺)")
+                        pusu_events.append(f"⚡ <b>PUSU TETİKLENDİ (R1 Kırılımı):</b> <b>{_tg_html_temizle(s_p)}</b> {r1_trig:.2f} ₺ üstüne çıktı ({f_now_p:.2f} ₺)")
                         pusu_tetik_anahtarlar.append(pk_k)
             elif pk_k.startswith("PUSU_PB:"):
                 s_p = pk_k.split(":", 1)[1]
+                if s_p in bolunme_suphe_set:
+                    continue
                 pb_ust = float(pk_v.get("fiyat", 0.0) or 0.0)
                 f_now_p = _pusu_guncel_fiyat(s_p)
                 if pb_ust > 0 and 0 < f_now_p <= pb_ust * 1.005 and f_now_p >= pb_ust * 0.94:
                     triggered_pusu_keys.add(pk_k)
                     if pk_k not in pusu_bildirilen_bugun:
-                        pusu_events.append(f"🎯 <b>PUSU TETİKLENDİ (Pullback Bandı):</b> <b>{s_p}</b> alım bandına çekildi ({f_now_p:.2f} ₺ ≤ {pb_ust:.2f} ₺)")
+                        pusu_events.append(f"🎯 <b>PUSU TETİKLENDİ (Pullback Bandı):</b> <b>{_tg_html_temizle(s_p)}</b> alım bandına çekildi ({f_now_p:.2f} ₺ ≤ {pb_ust:.2f} ₺)")
                         pusu_tetik_anahtarlar.append(pk_k)
     for pb_it in pusu_pullback:
         pb_k = f"PUSU_PB:{pb_it['SEMBOL']}"
@@ -3366,6 +3373,7 @@ def main():
             if k.startswith("TG_TAKIP:") and isinstance(v, dict)
         }
         olaylar = []
+        kapali_r1_map = {}
         if not tatil_sessiz:
             for tk_k in list(mevcut.keys()):
                 rec = mevcut[tk_k]
@@ -3377,9 +3385,11 @@ def main():
                     giris_d = bugun_d
                 yas_gun = (bugun_d - giris_d).days
                 if yas_gun > 10 or (rec.get("kapandi") and yas_gun >= 1):
+                    if rec.get("r1_ok") and rec.get("r1"):
+                        kapali_r1_map[sym_t] = float(rec.get("r1", 0.0) or 0.0)
                     del mevcut[tk_k]
                     continue
-                if rec.get("kapandi"):
+                if rec.get("kapandi") or sym_t in bolunme_suphe_set:
                     continue
 
                 f_cur = _pusu_guncel_fiyat(sym_t)
@@ -3401,17 +3411,18 @@ def main():
                 sp = float(rec.get("stop", 0.0) or 0.0)
                 r1 = float(rec.get("r1", 0.0) or 0.0)
                 is_hazir = str(rec.get("durum", "HAZIR")) == "HAZIR"
+                sym_t_esc = _tg_html_temizle(sym_t)
 
                 if is_hazir and sp > 0 and (not rec.get("sp_ok")) and (lo_b <= sp or f_cur <= sp):
                     pct = ((sp / ep - 1.0) * 100.0) if ep > 0 else 0.0
                     rec["sp_ok"] = True
                     rec["kapandi"] = True
-                    olaylar.append(f"🛑 <b>{sym_t}</b> STOP kırıldı ({sp:.2f} ₺ · {pct:+.1f}% · Giriş {ep:.2f})")
+                    olaylar.append(f"🛑 <b>{sym_t_esc}</b> STOP kırıldı ({sp:.2f} ₺ · {pct:+.1f}% · Giriş {ep:.2f})")
                 elif is_hazir and hd > ep > 0 and (not rec.get("hd_ok")) and (hi_b >= hd or f_cur >= hd):
                     pct = (hd / ep - 1.0) * 100.0
                     rec["hd_ok"] = True
                     rec["kapandi"] = True
-                    olaylar.append(f"🎯 <b>{sym_t}</b> HEDEFE ULAŞTI ({hd:.2f} ₺ · {pct:+.1f}% · Giriş {ep:.2f})")
+                    olaylar.append(f"🎯 <b>{sym_t_esc}</b> HEDEFE ULAŞTI ({hd:.2f} ₺ · {pct:+.1f}% · Giriş {ep:.2f})")
                 elif (
                     r1 > 0
                     and (not rec.get("r1_ok"))
@@ -3422,23 +3433,32 @@ def main():
                     rec["r1_ok"] = True
                     if not is_hazir:
                         rec["kapandi"] = True
-                    olaylar.append(f"🧱 <b>{sym_t}</b> R1 KIRILDI ({r1:.2f} ₺ · Güncel {f_cur:.2f} ₺ · {pct:+.1f}%)")
+                    olaylar.append(f"🧱 <b>{sym_t_esc}</b> R1 KIRILDI ({r1:.2f} ₺ · Güncel {f_cur:.2f} ₺ · {pct:+.1f}%)")
 
             for it_t in ilk10_list:
                 s_t = it_t["SEMBOL"]
+                if s_t in bolunme_suphe_set:
+                    continue
                 tk_k = f"TG_TAKIP:{s_t}"
                 dur_t = str(it_t.get("DURUM_KOD", "IZLEME"))
                 sr_t = it_t.get("SR") or {}
                 r1_v = float(sr_t["r1"]["fiyat"]) if (isinstance(sr_t.get("r1"), dict) and sr_t["r1"].get("fiyat")) else 0.0
+                f_now_t = float(it_t["FIYAT"])
+                r1_zaten_ok = bool(
+                    r1_v > 0 and (
+                        f_now_t >= r1_v * 1.003
+                        or (s_t in kapali_r1_map and kapali_r1_map[s_t] > 0 and abs(r1_v - kapali_r1_map[s_t]) / r1_v <= 0.01)
+                    )
+                )
                 if tk_k not in mevcut:
                     mevcut[tk_k] = {
                         "tarih": bugun_s,
-                        "fiyat": round(float(it_t["FIYAT"]), 2),
+                        "fiyat": round(f_now_t, 2),
                         "hedef": round(float(it_t["HEDEF_FIYAT"]), 2),
                         "stop": round(float(it_t["STOP_FIYAT"]), 2),
                         "r1": round(r1_v, 2),
                         "durum": dur_t,
-                        "r1_ok": False,
+                        "r1_ok": r1_zaten_ok,
                         "hd_ok": False,
                         "sp_ok": False,
                         "kapandi": False,
@@ -3447,12 +3467,12 @@ def main():
                     # IZLEME -> HAZIR yukselirse yeni giris/stop/hedef ile takibi guncelle
                     mevcut[tk_k] = {
                         "tarih": bugun_s,
-                        "fiyat": round(float(it_t["FIYAT"]), 2),
+                        "fiyat": round(f_now_t, 2),
                         "hedef": round(float(it_t["HEDEF_FIYAT"]), 2),
                         "stop": round(float(it_t["STOP_FIYAT"]), 2),
                         "r1": round(r1_v, 2),
                         "durum": "HAZIR",
-                        "r1_ok": False,
+                        "r1_ok": r1_zaten_ok or bool(mevcut[tk_k].get("r1_ok")),
                         "hd_ok": False,
                         "sp_ok": False,
                         "kapandi": False,
@@ -3507,14 +3527,16 @@ def main():
         malibaba_df=malibaba_df,
         pusu_pullback=pusu_pullback,
         pusu_r1=pusu_r1,
+        tv_fiyat_map=tv_fiyat_map,
     )
 
     with open("_site/index.html", "w", encoding="utf-8") as f:
         f.write(html_icerik)
 
     # --- TELEGRAM ANLIK BİLDİRİM BOTU (FATHERPRO İLK10 + PUSU TETİK) ---
+    tg_teslim_ok = True
     try:
-        telegram_bildirim_gonder(
+        tg_teslim_ok = bool(telegram_bildirim_gonder(
             ilk10_list=ilk10_list,
             xu100_info=xu100_info,
             breadth=breadth,
@@ -3527,11 +3549,17 @@ def main():
             pusu_tetik_anahtarlar=pusu_tetik_anahtarlar,
             level_events=level_events,
             takip_state_map=takip_state_map,
-        )
+        ))
     except Exception as e:
+        tg_teslim_ok = False
         new_tg_state.clear()
         new_tg_state.update(prev_tg_state)
         print(f"[TG] Beklenmeyen hata (site ve state korundu): {e}")
+
+    if not tg_teslim_ok and triggered_pusu_keys:
+        for _pk in triggered_pusu_keys:
+            if _pk in (prev_state or {}):
+                new_state[_pk] = prev_state[_pk]
 
     durum_dosyasi_kaydet(new_state, tr_time, "_site/state.json", tg_state=new_tg_state)
     durum_dosyasi_kaydet(new_state, tr_time, "state.json", tg_state=new_tg_state)
@@ -5127,7 +5155,7 @@ def build_full_html(
     tr_time, gecen_sure, xu100_20b, xu100_fiyat, xu100_gunluk,
     seans_durum, kaynak_kod, kapsama, hafta_ici_gecici,
     sektor_rs_map=None, dusen_panel_harita=None,
-    malibaba_df=None, pusu_pullback=None, pusu_r1=None,
+    malibaba_df=None, pusu_pullback=None, pusu_r1=None, tv_fiyat_map=None,
 ):
     yeni_set = set(yeni_girenler)
     sektor_rs_map = sektor_rs_map if isinstance(sektor_rs_map, dict) else {}
@@ -5136,6 +5164,7 @@ def build_full_html(
     ilk10_list = ilk10_list if isinstance(ilk10_list, list) else []
     pusu_pullback = pusu_pullback if isinstance(pusu_pullback, list) else []
     pusu_r1 = pusu_r1 if isinstance(pusu_r1, list) else []
+    tv_fiyat_map = tv_fiyat_map if isinstance(tv_fiyat_map, dict) else {}
 
     def _rr_bar_html(stop_f, guncel_f, hedef_f) -> str:
         try:
@@ -5178,6 +5207,39 @@ def build_full_html(
     def sektor_etiket(sym: str) -> str:
         sk = sektor_map.get(sym, "")
         return f'<span class="sec-tag">{html.escape(str(sk), quote=True)}</span>' if sk else ""
+
+    def sym_price_pill(sym: str, fallback_fiyat=None) -> str:
+        f_v = None
+        gp_v = None
+        f15 = fiyat_15m_map.get(sym) if isinstance(fiyat_15m_map, dict) else None
+        if f15 and isinstance(f15.get("fiyat"), (int, float)) and np.isfinite(f15["fiyat"]) and f15["fiyat"] > 0:
+            f_v = float(f15["fiyat"])
+            gp_v = f15.get("gunluk_pct")
+        if f_v is None:
+            tv_it_p = tv_fiyat_map.get(sym)
+            if tv_it_p and isinstance(tv_it_p.get("fiyat"), (int, float)) and np.isfinite(tv_it_p["fiyat"]) and tv_it_p["fiyat"] > 0:
+                f_v = float(tv_it_p["fiyat"])
+                if gp_v is None:
+                    gp_v = tv_it_p.get("gunluk_pct")
+        if f_v is None and fallback_fiyat is not None:
+            try:
+                fb_f = float(fallback_fiyat)
+                if np.isfinite(fb_f) and fb_f > 0:
+                    f_v = fb_f
+            except Exception:
+                pass
+        if f_v is None:
+            return ""
+        cls = "sym-px"
+        tip = "Güncel fiyat"
+        if isinstance(gp_v, (int, float)) and np.isfinite(gp_v):
+            gp_f = float(gp_v)
+            if gp_f > 0:
+                cls = "sym-px up"
+            elif gp_f < 0:
+                cls = "sym-px dn"
+            tip = f"Güncel fiyat (Gün: {gp_f:+.2f}%)"
+        return f' <span class="{cls}" title="{tip}">{f_v:.2f} ₺</span>'
 
     def sr_etiket_fmt(lv: dict, endeks_mi: bool = False) -> str:
         if not lv:
@@ -5295,7 +5357,7 @@ def build_full_html(
     delta_html = ""
     if yeni_girenler or taramadan_dusenler:
         yeni_chips = "".join(
-            f'<span class="delta-chip delta-in">{make_tv_link(s, "D", "sym-link")}</span>'
+            f'<span class="delta-chip delta-in">{make_tv_link(s, "D", "sym-link")}{sym_price_pill(s)}</span>'
             for s in yeni_girenler[:18]
         )
         yeni_part = (
@@ -5308,7 +5370,7 @@ def build_full_html(
             for s in taramadan_dusenler[:30]:
                 p_not = dusen_panel_harita.get(s, "")
                 p_html = f' <span style="color:#71717a;font-size:11px;">({html.escape(p_not, quote=True)})</span>' if p_not else ""
-                d_items.append(f'<a href="https://tr.tradingview.com/chart/?symbol=BIST:{s}&interval=D" target="_blank" rel="noopener noreferrer" class="drop-link">{s}</a>{p_html}')
+                d_items.append(f'<a href="https://tr.tradingview.com/chart/?symbol=BIST:{s}&interval=D" target="_blank" rel="noopener noreferrer" class="drop-link">{s}</a>{sym_price_pill(s)}{p_html}')
             d_list = " · ".join(d_items)
             dusen_part = f"""
             <details class="drop-details">
@@ -5419,7 +5481,7 @@ def build_full_html(
             i10_rows += f"""
             <tr class="acc-row{' row-gold' if hazir_mi else ''}" data-sym="{sym_i}" onclick="toggleIlk10(event,'{sym_i}')">
               <td class="sub">{idx_i}</td>
-              <td>{make_tv_link(sym_i, 'D', 'sym-link')}{yeni_rozet(sym_i)} <span class="sub" style="display:inline;color:{e34_clr};font-weight:700;margin-left:5px;">E34 {e34_pct:+.1f}%</span>{p52_h}<div class="sub">{sektor_etiket(sym_i)}</div></td>
+              <td>{make_tv_link(sym_i, 'D', 'sym-link')}{sym_price_pill(sym_i, float(it['FIYAT']))}{yeni_rozet(sym_i)}<div class="sub i10-sub-meta"><span style="color:{e34_clr};font-weight:700;">E34 {e34_pct:+.1f}%</span>{p52_h}{sektor_etiket(sym_i)}</div></td>
               <td class="num" style="text-align:center !important;"><b class="mono" style="font-size:15px;color:{sk_clr};">{sk_v}</b><div><span class="badge {sk_cls}" style="font-size:9.5px;padding:1px 6px;">{sk_short}</span></div></td>
               <td>{dur_badge}{izle_alt_h}</td>
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{a_pills}</div>{st_satir_h}</td>
@@ -5443,7 +5505,7 @@ def build_full_html(
         <div class="twrap" id="ortak">
           <table class="tbl" id="i10tbl">
             <thead><tr>
-              <th>#</th><th>HİSSE / EMA34</th><th class="num" style="text-align:center !important;">SKOR</th><th>DURUM</th>
+              <th>#</th><th>HİSSE / FİYAT</th><th class="num" style="text-align:center !important;">SKOR</th><th>DURUM</th>
               <th>AİLE / TARAMA</th><th class="num">TARAMA / GÜNCEL</th><th class="num">R:R</th><th class="num">DETAY</th>
             </tr></thead>
             <tbody>{i10_rows}</tbody>
@@ -5491,7 +5553,7 @@ def build_full_html(
 
             ana_rows += f"""
             <tr class="{rcls}" data-sym="{s}" data-dip="{1 if r['DIP DURUM']!='-' else 0}" data-ema="{1 if r['EMA DURUM']!='-' else 0}" data-combo="{1 if tip=='CIFTE_ONAY' else 0}" data-new="{1 if yeni else 0}">
-              <td>{make_tv_link(s, '240')}{yeni_rozet(s)}{f'<div class="sub">{sektor_etiket(s)}</div>' if sektor_map.get(s) else ''}</td>
+              <td>{make_tv_link(s, '240')}{sym_price_pill(s, r['FIYAT'])}{yeni_rozet(s)}{f'<div class="sub">{sektor_etiket(s)}</div>' if sektor_map.get(s) else ''}</td>
               <td>{sbadge}<div style="margin-top:4px;">{yas_html}</div></td>
               <td class="num price">{fiyat_15m_html(s, r['FIYAT'], str(r['MUM ZAMANI']))}</td>
               <td class="num"><div style="color:{'#38bdf8' if r['DIP DURUM']!='-' else '#64748b'};font-weight:600;">{fmt_n(r['UST FIBO'], '.2f')}</div><div class="sub">Fark:{fmt_n(r['FIBO FARK %'], '.2f', '%')} · E34:{fmt_n(r['EMA34'], '.2f')}</div></td>
@@ -5523,7 +5585,7 @@ def build_full_html(
     multi_html = ""
     if multi_hits:
         chips = "".join([
-            f'<div class="multi-chip" data-sym="{sym}">{make_tv_link(sym, "240")} <span class="multi-tfs">{" · ".join(tfs)}</span></div>'
+            f'<div class="multi-chip" data-sym="{sym}">{make_tv_link(sym, "240")}{sym_price_pill(sym)} <span class="multi-tfs">{" · ".join(tfs)}</span></div>'
             for sym, tfs in multi_hits
         ])
         multi_html = f'<div class="multi-box"><div class="multi-title">🔥 ÇOKLU PERİYOT KIRILIMI ({len(multi_hits)} Hisse)</div><div class="multi-grid">{chips}</div></div>'
@@ -5534,7 +5596,7 @@ def build_full_html(
             rhtml = '<tr><td colspan="3" class="empty-row">Kırılım bulunamadı</td></tr>'
         else:
             rhtml = "".join([
-                f'<tr data-sym="{it["Hisse"]}"><td>{make_tv_link(it["Hisse"], tv_tf)}{" 🔥" if len(dk_multi[it["Hisse"]])>=2 else ""}{yeni_rozet(it["Hisse"])}</td>'
+                f'<tr data-sym="{it["Hisse"]}"><td>{make_tv_link(it["Hisse"], tv_tf)}{sym_price_pill(it["Hisse"], it["Fiyat"])}{" 🔥" if len(dk_multi[it["Hisse"]])>=2 else ""}{yeni_rozet(it["Hisse"])}</td>'
                 f'<td class="num">{fiyat_15m_html(it["Hisse"], it["Fiyat"], it.get("İlk Tespit", tr_time))}</td>'
                 f'<td class="num {"dist-pos" if it["Uzaklık"]>=0 else "dist-neg"}">{it["Uzaklık"]:+.2f}%</td></tr>'
                 for it in items_sorted
@@ -5568,7 +5630,7 @@ def build_full_html(
             td_rows += f"""
             <tr data-sym="{row['Hisse']}">
               <td class="sub">{idx+1}</td>
-              <td>{make_tv_link(row['Hisse'], tf_code)}{yeni_rozet(row['Hisse'])}</td>
+              <td>{make_tv_link(row['Hisse'], tf_code)}{sym_price_pill(row['Hisse'], row['Son Fiyat'])}{yeni_rozet(row['Hisse'])}</td>
               <td><span class="badge {p_cls}">{p_lbl}</span></td>
               <td><span class="badge {s_cls}">{row['Sinyal']}</span></td>
               <td class="num price">{fiyat_15m_html(row['Hisse'], row['Son Fiyat'], ilk_td)}</td>
@@ -5660,7 +5722,7 @@ def build_full_html(
             mb_rows += f"""
             <tr class="{'row-gold' if skor_v>=75 else ''}" data-sym="{s_mb}" data-aplus="{1 if skor_v>=75 else 0}" data-onay="{1 if diger_txt else 0}" data-yeni="{1 if dkod=='YENI' else 0}" data-taze="{1 if dkod=='TAZE' else 0}" data-cizgi="{1 if dkod=='CIZGIDE' else 0}" data-macd="{1 if macd_al else 0}" data-rs="{1 if rs_v>0 else 0}" data-e200="{e200_flag}" data-new="{mb_yeni_flag}">
               <td class="sub">{idx+1}</td>
-              <td>{make_tv_link(s_mb, 'D')}{mb_yeni_rozet} {sektor_etiket(s_mb)}{diger_h}</td>
+              <td>{make_tv_link(s_mb, 'D')}{sym_price_pill(s_mb, float(row['FIYAT']))}{mb_yeni_rozet} {sektor_etiket(s_mb)}{diger_h}</td>
               <td class="num" style="text-align:center !important;">{sk_html}</td>
               <td>{d_badge}</td>
               <td class="num price">{fiyat_15m_html(s_mb, float(row['FIYAT']), str(row['MUM ZAMANI']))}</td>
@@ -5728,7 +5790,7 @@ def build_full_html(
                 data-vcp="{1 if r['_vcp'] else 0}" data-uclu="{1 if r['_uclu'] else 0}"
                 data-dipboom="{1 if dipboom_flag else 0}"
                 data-multi="{1 if r['_adet']>=2 else 0}">
-              <td>{make_tv_link(r['SEMBOL'], '240')} {ana_tag}{yeni_rozet(r['SEMBOL'])}{f'<div class="sub">{sektor_etiket(r["SEMBOL"])}</div>' if sektor_map.get(r['SEMBOL']) else ''}</td>
+              <td>{make_tv_link(r['SEMBOL'], '240')}{sym_price_pill(r['SEMBOL'], r['FIYAT'])} {ana_tag}{yeni_rozet(r['SEMBOL'])}{f'<div class="sub">{sektor_etiket(r["SEMBOL"])}</div>' if sektor_map.get(r['SEMBOL']) else ''}</td>
               <td><div style="display:flex;flex-wrap:wrap;gap:4px;">{' '.join(roz)}</div></td>
               <td class="num price">{fiyat_15m_html(r['SEMBOL'], r['FIYAT'], str(r['MUM ZAMANI']))}</td>
               <td class="num" style="font-weight:600;">{html.escape(str(r['KRITIK SEVIYE']), quote=True)}</td>
@@ -5863,7 +5925,7 @@ def build_full_html(
             v_rows += f"""
             <tr data-sym="{va['SEMBOL']}" data-kat="{v_kat_disp}">
               <td class="sub">{vi}</td>
-              <td>{make_tv_link(va['SEMBOL'])} {sektor_etiket(va['SEMBOL'])}</td>
+              <td>{make_tv_link(va['SEMBOL'])}{sym_price_pill(va['SEMBOL'], va['FIYAT'])} {sektor_etiket(va['SEMBOL'])}</td>
               <td class="num"><b>{v_sk}</b></td>
               <td class="num">{va['FIYAT']:.2f} ₺{v_gp_h}</td>
               <td class="num {'dist-pos' if va['RS_FARK']>=0 else 'dist-neg'}">{va['RS_FARK']:+.1f}%</td>
@@ -6087,6 +6149,16 @@ def build_full_html(
     .num {{ text-align: right !important; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }}
     .sym-link {{ color: #fafafa; font-weight: 700; text-decoration: none; font-size: 13.5px; letter-spacing: 0.01em; }}
     .sym-link:hover {{ color: var(--cyan); text-decoration: underline; }}
+    .sym-px {{
+      display: inline-block; font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
+      color: #f1f5f9; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.14);
+      border-radius: 6px; padding: 1px 6px; margin-left: 5px; vertical-align: middle; line-height: 1.35;
+    }}
+    .sym-px.up {{ color: #6ee7b7; background: rgba(16,185,129,.11); border-color: rgba(16,185,129,.30); }}
+    .sym-px.dn {{ color: #fda4af; background: rgba(244,63,94,.11); border-color: rgba(244,63,94,.30); }}
+    .i10-sub-meta {{ display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; margin-top: 4px; }}
+    .i10-sub-meta .sec-tag, .i10-sub-meta .p52-chip {{ margin-left: 0; }}
     .rg-mini-btn {{
       background: rgba(34,211,238,.08); border: 1px solid rgba(34,211,238,.26); color: #67e8f9;
       border-radius: 6px; padding: 1px 4px; font-size: 10.5px; line-height: 1.2; cursor: pointer;
@@ -6495,6 +6567,14 @@ def build_full_html(
     .rg-pil-fill {{ height: 100%; border-radius: 99px; }}
     .rg-foot {{ margin-top: 12px; padding-top: 9px; border-top: 1px solid var(--border); font-size: 11px; color: #64748b; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; }}
     .footer {{ text-align: center; font-size: 11.5px; color: var(--muted); padding-top: 8px; }}
+    @media (max-width: 640px) {{
+      .topbar {{ position: static; padding: 9px 12px; }}
+      .container {{ padding: 10px 10px 48px; gap: 12px; }}
+      .panel {{ padding: 0 12px 14px; border-radius: 14px; scroll-margin-top: 16px; }}
+      .phdr {{ margin: 0 -12px 10px; padding: 11px 12px; }}
+      .tbl thead th, .tbl tbody td {{ padding: 8px 8px; font-size: 12px; }}
+      .sym-px {{ font-size: 10px; padding: 0.5px 5px; margin-left: 4px; }}
+    }}
   </style>
 </head>
 <body>
@@ -6717,7 +6797,7 @@ def build_full_html(
       if (inp && document.activeElement === inp) return true;
       var openDet = document.querySelector('#i10tbl .acc-det[style*="table-row"]');
       if (openDet) return true;
-      if (document.querySelector('details.mkt-card[open], details.veto-drawer[open], details.drop-details[open]')) return true;
+      if (document.querySelector('details.mkt-card[open], details.veto-drawer[open], details.drop-details[open], details.pusu-details[open]')) return true;
       return false;
     }}
 
@@ -7010,7 +7090,7 @@ def build_full_html(
           var ustPct = (f - Number(it.au)) / Number(it.au) * 100;
           noteHtml = '<div class="rg-lad-note info">⏳ Fiyat ideal alım bandının +' + ustPct.toFixed(1) + '% üzerinde — emir pususu bölgesi: ' + Number(it.aa).toFixed(2) + '–' + Number(it.au).toFixed(2) + ' ₺.</div>';
         }} else if (showBand && !isSismis && (it.p == null || Number(it.p) >= 55) && f >= Number(it.aa) * 0.995 && f <= Number(it.au) * 1.005) {{
-          noteHtml = '<div class="rg-lad-note ok">✅ Fiyat ideal alım bandında (' + Number(it.aa).toFixed(2) + '–' + Number(it.au).toFixed(2) + ' ₺) — stop yapısal desteğin altında konumlandı.</div>';
+          noteHtml = '<div class="rg-lad-note ok">✅ Fiyat ideal alım bandında (' + Number(it.aa).toFixed(2) + '–' + Number(it.au).toFixed(2) + ' ₺) — stop ATR/destek disipliniyle konumlandı.</div>';
         }}
       }}
 
@@ -7274,6 +7354,7 @@ def build_full_html(
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {{
           e.preventDefault();
           closeRontgen();
+          closeWatchlist(true);
           inp.focus();
           inp.select();
         }} else if (e.key === 'Escape') {{
@@ -8323,7 +8404,7 @@ def telegram_bildirim_gonder(
     if _bist_tatil_mi(simdi_ist.date()) and not force_tg:
         new_tg_state.update(prev_tg_state)
         print(f"[TG] Tatil / hafta sonu kosusu ({tr_time}) — Telegram bildirimi atlandi, tg_state korundu.")
-        return
+        return True
 
     bugun_str = son_islem_gunu.strftime("%d.%m.%Y") if son_islem_gunu is not None else simdi_ist.strftime("%d.%m.%Y")
     onceki_tg_tarih = prev_tg_state.get("TG_TARIH", {}).get("saat", "") if isinstance(prev_tg_state.get("TG_TARIH"), dict) else ""
@@ -8373,7 +8454,7 @@ def telegram_bildirim_gonder(
     if not token or not chat_raw:
         new_tg_state.update(prev_tg_state)
         print("[TG] TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID tanimli degil, bildirim atlandi (tg_state korundu).")
-        return
+        return True
 
     chat_hash = hashlib.sha256(chat_raw.encode("utf-8")).hexdigest()[:12]
     onceki_chat_hash = prev_tg_state.get("TG_CHATS", {}).get("saat", "") if isinstance(prev_tg_state.get("TG_CHATS"), dict) else ""
@@ -8417,7 +8498,7 @@ def telegram_bildirim_gonder(
     if not any([yeni_i10, tam_ozet_modu, rejim_degisti, pusu_events, level_events]):
         new_tg_state.update(aday_tg_state)
         print(f"[TG] Yeni FATHERPRO ILK10 sinyali/ozeti yok ({len(ilk10_list)} hisse zaten bildirildi).")
-        return
+        return True
 
     def _tg_kisa_zaman(z_str: str) -> str:
         if not z_str:
@@ -8559,6 +8640,7 @@ def telegram_bildirim_gonder(
         f"[TG] Bildirim tamamlandi | Gonderilen: {gonderilen}/{len(chat_ids)} ({len(mesaj_parcalari)} parca) | "
         f"Yeni/Yukselen ILK10: {len(yeni_i10)} (Hazira Yukselen: {len(yukselen_sym)}) | Kapanis Ozeti: {kapanis_ozeti_gonder}"
     )
+    return gonderilen > 0
 
 
 if __name__ == "__main__":

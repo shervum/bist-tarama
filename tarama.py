@@ -6023,7 +6023,7 @@ def build_full_html(
       background: var(--surface);
       border: 1px solid var(--border); border-top-width: 2px; border-radius: 18px; padding: 0 20px 18px 20px;
       box-shadow: 0 20px 50px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.05);
-      scroll-margin-top: 76px;
+      scroll-margin-top: 112px;
       overflow: hidden;
     }}
     .phdr {{
@@ -6126,6 +6126,40 @@ def build_full_html(
     .dl-meta {{ display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px; font-size: 11.5px; margin-bottom: 4px; }}
     .dl-levels {{ display: flex; flex-direction: column; gap: 2px; font-size: 10.5px; color: #94a3b8; font-family: "JetBrains Mono", monospace; }}
     .dl-levels b {{ color: #e2e8f0; }}
+    .delta-in {{ border-color: rgba(16,185,129,.35); background: rgba(16,185,129,.09); }}
+    .wl-list {{ display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }}
+    .wl-row {{
+      display: grid; grid-template-columns: minmax(115px, 1.2fr) minmax(90px, 1fr) minmax(105px, 1fr) minmax(110px, 1.1fr) auto;
+      align-items: center; gap: 8px; padding: 9px 11px; border-radius: 10px;
+      background: rgba(14,19,30,.92); border: 1px solid var(--border); cursor: pointer;
+      transition: border-color .12s ease, background .12s ease; font-size: 12px;
+    }}
+    .wl-row:hover {{ border-color: rgba(34,211,238,.42); background: rgba(20,28,44,.95); }}
+    @media (max-width: 640px) {{ .wl-row {{ grid-template-columns: 1fr auto; gap: 4px 8px; }} }}
+    .wl-rm {{
+      background: rgba(244,63,94,.12); border: 1px solid rgba(244,63,94,.3); color: #fda4af;
+      border-radius: 7px; padding: 3px 8px; font-size: 11px; font-weight: 700; cursor: pointer;
+    }}
+    .wl-rm:hover {{ background: rgba(244,63,94,.28); color: #fff; }}
+    .wl-clear-btn {{
+      background: rgba(244,63,94,.10); border: 1px solid rgba(244,63,94,.32); color: #fda4af;
+      border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 700; cursor: pointer;
+    }}
+    .wl-clear-btn:hover {{ background: rgba(244,63,94,.25); color: #fff; }}
+    .wl-io-btn {{
+      background: rgba(34,211,238,.10); border: 1px solid rgba(34,211,238,.32); color: #67e8f9;
+      border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 700; cursor: pointer;
+    }}
+    .wl-io-btn:hover {{ background: rgba(34,211,238,.25); color: #fff; }}
+    .p52-chip {{
+      display: inline-block; font-family: "JetBrains Mono", monospace; font-size: 10px; font-weight: 700;
+      background: rgba(255,255,255,.045); border: 1px solid var(--border); border-radius: 5px;
+      padding: 0.5px 5px; margin-left: 4px; vertical-align: middle;
+    }}
+    .sepet-warn {{
+      font-size: 12px; color: #fcd34d; background: rgba(245,158,11,.09);
+      border: 1px solid rgba(245,158,11,.32); border-radius: 10px; padding: 7px 12px; margin-bottom: 10px;
+    }}
     .pusu-wrap {{ border-color: rgba(245,158,11,.24); background: linear-gradient(135deg, rgba(245,158,11,.055) 0%, rgba(12,17,29,.92) 60%); }}
     .pusu-details {{ padding: 0; overflow: hidden; }}
     .pusu-sum {{
@@ -6480,7 +6514,7 @@ def build_full_html(
         <div class="hs-drop" id="hs-drop"></div>
       </div>
       <div class="nav">
-        <a href="#top5" class="nav-ai">🧠 FATHERPRO İLK10 ({ilk10_hazir_n}+{ilk10_izle_n})</a>
+        <a href="#ilk10" class="nav-ai">🧠 FATHERPRO İLK10 ({ilk10_hazir_n}+{ilk10_izle_n})</a>
         <a href="#dusen" class="nav-orange">📊 Düşen Kırılımı ({dk_toplam_hits})</a>
         <a href="#ana" class="nav-blue">🚀 Dip &amp; EMA ({ana_n})</a>
         <a href="#td" class="nav-green">🎯 TD Sequential ({len(td_sonuclar)})</a>
@@ -6522,7 +6556,7 @@ def build_full_html(
 
     <!-- 0) TEK BİRLEŞİK AÇILIR-KAPANIR PANEL: FATHERPRO İLK10 -->
     <div class="sec-div" style="color:#22d3ee;"><span>01 · FATHERPRO İLK10</span></div>
-    <section class="panel panel-ai" id="top5">
+    <section class="panel panel-ai" id="ilk10">
       <div class="phdr">
         <div>
           <div class="ptitle">🧠 FATHERPRO İLK10</div>
@@ -8468,7 +8502,7 @@ def telegram_bildirim_gonder(
     elif tam_ozet_modu or rejim_degisti:
         satirlar.append("🛡️ Şu an FATHERPRO İLK10 kriterini geçen aday bulunmuyor.")
 
-    satirlar.append('\n🌐 <a href="https://shervum.github.io/bist-tarama/#top5">FATHERPRO İLK10 Canlı Paneli Aç ↗</a>')
+    satirlar.append('\n🌐 <a href="https://shervum.github.io/bist-tarama/#ilk10">FATHERPRO İLK10 Canlı Paneli Aç ↗</a>')
     mesaj_parcalari = _tg_mesajlari_parcala(satirlar, limit=3800)
 
     chat_ids = [c.strip() for c in chat_raw.split(",") if c.strip()]

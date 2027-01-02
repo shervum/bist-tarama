@@ -2235,7 +2235,7 @@ def motor_malibaba(df_1d: pd.DataFrame, gunluk_pct=None, xu100_20g_1d: float = 0
     # Mini Stop (5G dip) & 60G tepeye gore R:R (60G zirvesini kiran liderlerde 2.5xATR / 52H hedefi kullan)
     stop_5g = float(df_1d["Low"].iloc[-5:].min())
     hi_60g = float(df_1d["High"].iloc[-min(60, len(df_1d)):].max())
-    atr_mb = float(hesapla_atr(df_1d, 14).iloc[-1]) if len(df_1d) >= 16 else (c * 0.03)
+    atr_mb = float(hesapla_atr_wilder(df_1d, 14).iloc[-1]) if len(df_1d) >= 16 else (c * 0.03)
     atr_mb = atr_mb if (np.isfinite(atr_mb) and atr_mb > 0) else (c * 0.03)
     hedef_ref = hi_60g
     if (not np.isfinite(hedef_ref)) or hedef_ref <= c * 1.01:

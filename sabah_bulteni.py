@@ -70,8 +70,16 @@ MAKRO_ANAHTAR_KELIMELER = (
 ILGISIZ_KELIMELER = (
     "burç", "astroloji", "magazin", "dizi", "fragman", "futbol", "süper lig",
     "galatasaray", "fenerbahçe", "beşiktaş", "trabzonspor", "survivor",
-    "hava durumu", "deprem", "kaza", "cinayet", "çekiliş", "sayısal loto",
+    "hava durumu", "deprem", "trafik kazası", "uçak kazası", "iş kazası",
+    "cinayet", "çekiliş", "sayısal loto",
 )
+
+
+def _kelime_var_mi(metin_low: str, kelimeler) -> bool:
+    for k in kelimeler:
+        if re.search(r"(?<![a-zçğıöşü0-9])" + re.escape(k) + r"(?![a-zçğıöşü0-9])", metin_low):
+            return True
+    return False
 
 
 def _tg_esc(txt: str) -> str:
@@ -204,9 +212,9 @@ def haberleri_cek(maks_haber: int = 6) -> tuple:
             if len(baslik) < 18 or not link.startswith("http"):
                 continue
             low = _tr_lower(baslik)
-            if any(k in low for k in ILGISIZ_KELIMELER):
+            if _kelime_var_mi(low, ILGISIZ_KELIMELER):
                 continue
-            makro_mu = any(k in low for k in MAKRO_ANAHTAR_KELIMELER)
+            makro_mu = _kelime_var_mi(low, MAKRO_ANAHTAR_KELIMELER)
             ham.append({"baslik": baslik, "link": link, "kaynak": kaynak, "makro": makro_mu})
             sayac += 1
             if sayac >= 20:
@@ -333,7 +341,7 @@ def mesaj_olustur(veri: dict, makro_haberler: list, genel_haberler: list, simdi_
     borsa_satir = []
     if veri.get("bist100"):
         x = veri["bist100"]
-        borsa_satir.append(f"🏛️ <b>BIST 100:</b> {_fmt_fiyat(x['fiyat'], 0)} <i>({_fmt_pct(x['pct'])})</i>")
+        borsa_satir.append(f"🏛️ <b>BIST 100 (Son Kapanış):</b> {_fmt_fiyat(x['fiyat'], 0)} <i>({_fmt_pct(x['pct'])})</i>")
     abd_parca = []
     if veri.get("sp500"):
         abd_parca.append(f"S&amp;P 500 <i>({_fmt_pct(veri['sp500']['pct'])})</i>")

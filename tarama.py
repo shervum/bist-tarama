@@ -1147,7 +1147,8 @@ def xu100_bilgileri_al(
                     if st4_al_x and t3_4_ok_x:
                         kv_bul_x.append(f"4S görünüm pozitif: Supertrend ve T3 ({t3_4v:,.0f}) AL'da.".replace(",", "."))
                     elif st4_al_x or t3_4_ok_x:
-                        kv_bul_x.append(f"4S geçiş/denge bölgesinde: {'Supertrend AL' if st4_al_x else 'T3 AL'}, tam teyit için 4S EMA34 ({e34_4v:,.0f}) izlenmeli.".replace(",", "."))
+                        e34_4_not = f"4S EMA34 ({e34_4v:,.0f}) üstünde kalıcılık korunmalı" if e34_4_ust_x else f"tam teyit için 4S EMA34 ({e34_4v:,.0f}) üstü kapanış izlenmeli"
+                        kv_bul_x.append(f"4S geçiş/denge bölgesinde: {'Supertrend AL' if st4_al_x else 'T3 AL'}, {e34_4_not}.".replace(",", "."))
                     else:
                         kv_bul_x.append(f"4S görünüm satıcılı: Supertrend ve T3 SAT'ta; ilk dönüş için 4S T3 ({t3_4v:,.0f}) üstü kapanış beklenmeli.".replace(",", "."))
                     kv_bul_x.append(f"4S EMA34 ({e34_4v:,.0f}) {'üstünde' if e34_4_ust_x else 'altında'} ({e34_4_pct:+.1f}%) · MACD {'AL' if mc4_ok_x else 'SAT'}.".replace(",", "."))
@@ -1185,7 +1186,7 @@ def xu100_bilgileri_al(
 
             rsi_txt_x = f"{rsi_d:.0f}" if np.isfinite(rsi_d) else "—"
             notlar = []
-            notlar.append("Haftalık Tillson T3 AL'da" if w_al else "Haftalık Tillson T3 SAT baskısında")
+            notlar.append("Haftalık Tillson T3 AL'da" if w_al else ("Haftalık Tillson T3 dönüş aşamasında" if (w_yesil or w_ust) else "Haftalık Tillson T3 SAT baskısında"))
             notlar.append(f"Günlük EMA34 {'üstünde' if cd > e34 else 'altında'} ({e34_uzak:+.1f}%)")
             notlar.append("Supertrend AL" if st_al else "Supertrend SAT")
             notlar.append(f"MACD {'pozitif' if macd_al else 'zayıf'}, RSI {rsi_txt_x}")
@@ -2059,11 +2060,14 @@ def motor_gunluk_dipboom(df_1d: pd.DataFrame, kapanis_modu: bool = False) -> Opt
     if df_1d is None or len(df_1d) < 70 or "Volume" not in df_1d.columns:
         return None
     c = float(df_1d["Close"].iloc[-1])
+    op = float(df_1d["Open"].iloc[-1])
     c_3a = float(df_1d["Close"].iloc[-64])
     c_1a = float(df_1d["Close"].iloc[-22])
     c_1h = float(df_1d["Close"].iloc[-6])
     low_52w = float(df_1d["Low"].iloc[-min(252, len(df_1d)):].min())
-    if not all(np.isfinite(v) and v > 0 for v in [c, c_3a, c_1a, c_1h, low_52w]):
+    if not all(np.isfinite(v) and v > 0 for v in [c, op, c_3a, c_1a, c_1h, low_52w]):
+        return None
+    if c < op and _mum_kapanis_gucu(df_1d.iloc[-1]) < 0.45:
         return None
 
     perf_3a = (c / c_3a - 1.0) * 100.0
@@ -2094,8 +2098,8 @@ def motor_gunluk_dipboom(df_1d: pd.DataFrame, kapanis_modu: bool = False) -> Opt
 
     vol_son = float(df_1d["Volume"].iloc[-1])
     vol_prev = float(df_1d["Volume"].iloc[-2])
-    vol_sma10 = float(df_1d["Volume"].iloc[-10:].mean())
-    vol_sma30 = float(df_1d["Volume"].iloc[-30:].mean())
+    vol_sma10 = float(df_1d["Volume"].iloc[-10:].mean()) if kapanis_modu else float(df_1d["Volume"].iloc[-11:-1].mean())
+    vol_sma30 = float(df_1d["Volume"].iloc[-30:].mean()) if kapanis_modu else float(df_1d["Volume"].iloc[-31:-1].mean())
     vol_eff = vol_son if kapanis_modu else max(vol_son, vol_prev)
     if not (
         np.isfinite(vol_eff)
@@ -2183,7 +2187,7 @@ def motor_malibaba(df_1d: pd.DataFrame, gunluk_pct=None, xu100_20g_1d: float = 0
             break
 
     # Taze sarti: ya tam cizgide (-0.5..0%) ya da son 1-3 is gununde kirmis olmali
-    if fark_pct < 0.0:
+    if fark_pct <= 0.0:
         durum_kod = "CIZGIDE"
         durum_etiket = "ÇİZGİDE"
         oncelik = 2
@@ -2810,7 +2814,8 @@ def main():
                 if df_4h is not None and len(df_4h) >= min_bar_4h:
                     df_4h_elenen_cache[sym] = df_4h
                 continue
-            son20_ciro = (df_1d["Close"].iloc[-20:] * df_1d["Volume"].iloc[-20:]).dropna()
+            dilim_lik = df_1d.iloc[-20:] if (kapanis_modu or len(df_1d) < 21) else df_1d.iloc[-21:-1]
+            son20_ciro = (dilim_lik["Close"] * dilim_lik["Volume"]).dropna()
             ort_ciro_tl = float(son20_ciro.mean()) if not son20_ciro.empty else 0.0
             if not np.isfinite(ort_ciro_tl) or ort_ciro_tl < MIN_GUNLUK_ORT_HACIM_TL:
                 elenen_likidite += 1
@@ -2882,6 +2887,7 @@ def main():
                         "macd_hist": float(cur_row["MACD_HIST"]),
                         "prev_macd_hist": float(prev_row["MACD_HIST"]),
                         "rsi": rsi_val,
+                        "prev_rsi": float(prev_row["RSI14"]) if np.isfinite(prev_row["RSI14"]) else rsi_val,
                         "rsi_ema": rsi_ema,
                         "hacim_orani": hacim_orani,
                         "prev_hacim_orani": prev_hx,
@@ -3605,19 +3611,23 @@ def main():
     durum_dosyasi_kaydet(new_state, tr_time, "_site/state.json", tg_state=new_tg_state)
     durum_dosyasi_kaydet(new_state, tr_time, "state.json", tg_state=new_tg_state)
 
-    # --- GOOGLE E-TABLOLAR OTOMATİK AKTARIM (SADECE 14:20 & 18:27 KAPANIŞLARINDA KAYIT) ---
-    google_sheets_aktar(
-        ana_df=ana_df,
-        ek_df=ek_df,
-        dk_results=dk_results,
-        td_sonuclar=td_sonuclar,
-        ilk10_list=ilk10_list,
-        rsi_haritasi=rsi_haritasi,
-        tr_time=tr_time,
-        simdi_ist=simdi_ist,
-        son_islem_gunu=son_islem_gunu,
-        malibaba_df=malibaba_df,
-    )
+    # --- GOOGLE E-TABLOLAR OTOMATİK AKTARIM (YALNIZCA 18:27 RESMİ KAPANIŞTA · KESİNTİ KORUMALI) ---
+    force_gs_main = os.environ.get("FORCE_GSHEET", "").strip().lower() in ("1", "true", "yes")
+    if kismi_veri_kesintisi and not force_gs_main:
+        print(f"[KORUMA] Kismi veri kesintisi ({kaynak_kod}, 1G={ok_1d_sayac}/{len(bist_hisseler)}) — Google Sheets aktarimi atlandi.")
+    else:
+        google_sheets_aktar(
+            ana_df=ana_df,
+            ek_df=ek_df,
+            dk_results=dk_results,
+            td_sonuclar=td_sonuclar,
+            ilk10_list=ilk10_list,
+            rsi_haritasi=rsi_haritasi,
+            tr_time=tr_time,
+            simdi_ist=simdi_ist,
+            son_islem_gunu=son_islem_gunu,
+            malibaba_df=malibaba_df,
+        )
 
     print(
         f"TAMAMLANDI ({gecen_sure:.1f} sn) | 1A >%{MAKS_AYLIK_GETIRI_YUZDE:g} Elenen: {elenen_aylik_30} | Sig (<5M) Elenen: {elenen_likidite} | Bolunme Suphe: {elenen_bolunme} | "
@@ -3653,6 +3663,8 @@ def _pro_v5_tek_hisse_analiz(
     st4_val, st4_dir, prev_st4_dir = m["st_val"], m["st_dir"], m["prev_st_dir"]
     macd_4, sig_4, hist_4, phist_4 = m["macd"], m["macd_sig"], m["macd_hist"], m["prev_macd_hist"]
     rsi_4, rsi_ema_4 = m["rsi"], m["rsi_ema"]
+    prev_rsi_4 = m.get("prev_rsi", rsi_4)
+    is_fb_1g = bool(m.get("is_fallback_1g", False))
     hx = m["hacim_orani"]
     prev_hx = m.get("prev_hacim_orani", hx)
     htl = m["hacim_tl_m"]
@@ -3999,7 +4011,15 @@ def _pro_v5_tek_hisse_analiz(
         if d_e200_ok:
             s_trend += 8
 
-        if st4_al and std_al:
+        if is_fb_1g:
+            if std_al:
+                s_trend += 6
+                st_durum = "1G Yedek AL ✓"
+                artilar.append("Supertrend (10, 3) Günlükte AL'da (4S geçmişi kısa)")
+            else:
+                st_durum = "1G Yedek SAT ✗"
+                uyarilar.append("Supertrend Günlükte SAT'ta (4S geçmişi kısa)")
+        elif st4_al and std_al:
             s_trend += 10
             st_durum = "4S YENİ AL + 1G ✓" if st4_yeni_al else "4S+1G AL ✓"
             artilar.append("Supertrend (10, 3) hem 4S hem Günlükte AL'da")
@@ -4155,7 +4175,16 @@ def _pro_v5_tek_hisse_analiz(
         # 3C) MACD (4) + RSI (2) (max 6)
         macd_4_ok = (macd_4 > sig_4) and (hist_4 >= phist_4)
         macd_d_ok = (macd_d_now > sig_d_now) or (hist_d_now > hist_d_prev and cd > 0 and hist_d_now > -(cd * 0.005))
-        if macd_4_ok and (macd_d_now > sig_d_now):
+        if is_fb_1g:
+            if macd_d_now > sig_d_now:
+                s_para += 2
+                macd_durum = "1G Yedek AL ✓"
+            elif macd_d_ok:
+                s_para += 1
+                macd_durum = "1G POZİTİF"
+            else:
+                macd_durum = "ZAYIF ✗"
+        elif macd_4_ok and (macd_d_now > sig_d_now):
             s_para += 4
             macd_durum = "4S+1G AL ✓"
             artilar.append("4S + Günlük MACD çifte pozitif")
@@ -4233,11 +4262,18 @@ def _pro_v5_tek_hisse_analiz(
         # --- VETO 3B: DENGELİ ENDEKS SAVUNMA MODU (A+C) + 4S+1G ST SAT KORUMASI + HİSTEREZİS ---
         # Zayif endekste: en az bir Supertrend (4S veya 1G) AL olmali + RS/Skor esigi
         st_her_iki_sat = (not st4_al) and (not std_al)
-        savunma_gecti = (not st_her_iki_sat) and (
-            (rs >= 3.0 and puan >= 70)
-            or (rs >= 1.5 and puan >= 78)
-            or (rs >= 1.8 and puan >= 72 and a_n >= 2)
-        )
+        if onceki_hazir:
+            savunma_gecti = (not st_her_iki_sat) and (
+                (rs >= 2.6 and puan >= 67)
+                or (rs >= 1.2 and puan >= 75)
+                or (rs >= 1.5 and puan >= 69 and a_n >= 2)
+            )
+        else:
+            savunma_gecti = (not st_her_iki_sat) and (
+                (rs >= 3.0 and puan >= 70)
+                or (rs >= 1.5 and puan >= 78)
+                or (rs >= 1.8 and puan >= 72 and a_n >= 2)
+            )
         # Onceki kosuda HAZIR olan hisse icin 4 puanlik histerezis koruma tamponu (gun ici flip-flop onleme)
         hazir_min_skor = max(ILK10_MIN_SKOR, TOP5_MIN_SKOR - 4) if onceki_hazir else TOP5_MIN_SKOR
         endeks_takildi = bool((hard_veto is None) and endeks_zayif and not savunma_gecti)
@@ -4323,7 +4359,11 @@ def _pro_v5_tek_hisse_analiz(
             if alim_alt > alim_ust:
                 alim_alt = round(max(stop_taban_min, min(destek_taban, fiyat_canli * 0.985)), 2)
                 alim_ust = round(max(alim_alt, fiyat_canli), 2)
-        if d_e34_uzak_pct < -0.5:
+        if hard_veto is not None and hard_veto[0] == "satis":
+            giris_durum = "🔴 Sert Satış (Taban Bekle)"
+        elif hard_veto is not None and hard_veto[0] in ("tavan", "uzaklik"):
+            giris_durum = "🔴 Şişmiş (Düzeltme Bekle)"
+        elif d_e34_uzak_pct < -0.5:
             giris_durum = "🔴 EMA34 Altı (Teyit Bekle)"
         elif d_e34_uzak_pct < 0.0:
             giris_durum = "🟡 EMA34 Eşiğinde"
@@ -4556,6 +4596,7 @@ def _pro_v5_tek_hisse_analiz(
             "_D_E200_OK": d_e200_ok,
             "_D_E200_VAL": round(float(e200_d), 2) if np.isfinite(e200_d) else None,
             "_RSI4_EMA": round(float(rsi_ema_4), 1) if np.isfinite(rsi_ema_4) else None,
+            "_RSI4_PREV": round(float(prev_rsi_4), 1) if isinstance(prev_rsi_4, (int, float)) and np.isfinite(prev_rsi_4) else None,
             "_D_RSI": round(float(d["RSI14"].iloc[-1]), 1) if np.isfinite(d["RSI14"].iloc[-1]) else None,
             "_D_RSI_YUK": bool(len(d) >= 2 and np.isfinite(d["RSI14"].iloc[-1]) and np.isfinite(d["RSI14"].iloc[-2]) and float(d["RSI14"].iloc[-1]) > float(d["RSI14"].iloc[-2])),
             "_DIV4_VAR": bool(div4_var),
@@ -4695,6 +4736,17 @@ def akilli_top5_sec(
     i10_list.sort(key=lambda x: (0 if x["DURUM_KOD"] == "HAZIR" else 1, -x["SKOR"], -x["RR"], -x["RS_FARK"], abs(x.get("E34_UZAK_PCT", 99.0)), x["SEMBOL"]))
     secilen_ilk10 = i10_list[:max_n]
     secilen_set = {x["SEMBOL"] for x in secilen_ilk10}
+    for _ov in i10_list[max_n:]:
+        if _ov.get("DURUM_KOD") != "HAZIR":
+            _vn_ov = str(_ov.get("VETO_NOT", ""))
+            if _vn_ov.startswith("🛡️"):
+                veto_sayac["endeks"] += 1
+            elif _vn_ov.startswith("🧱"):
+                veto_sayac["direnc"] += 1
+            elif _vn_ov.startswith("💧"):
+                veto_sayac["likidite"] += 1
+            else:
+                veto_sayac["skor"] += 1
 
     pusu_pullback.sort(key=lambda x: (-x["SKOR"], -x["RR"], -x["RS_FARK"], x["SEMBOL"]))
     pusu_r1 = [x for x in pusu_r1 if x["SEMBOL"] not in secilen_set]
@@ -4752,6 +4804,7 @@ def _hazirla_4s_skor_metrik(df_4h: pd.DataFrame, xu100_20b: float, kapanis_modu:
             "macd_hist": float(cur_row["MACD_HIST"]),
             "prev_macd_hist": float(prev_row["MACD_HIST"]),
             "rsi": float(cur_row["RSI14"]),
+            "prev_rsi": float(prev_row["RSI14"]) if np.isfinite(prev_row["RSI14"]) else float(cur_row["RSI14"]),
             "rsi_ema": float(cur_row["RSI_EMA"]),
             "hacim_orani": hacim_orani,
             "prev_hacim_orani": prev_hx,
@@ -4795,7 +4848,9 @@ def _fallback_1g_skor_metrik(df_d: pd.DataFrame, xu100_20b: float) -> Optional[d
             "st_val": float(st_v.iloc[-1]), "st_dir": int(st_d.iloc[-1]), "prev_st_dir": int(st_d.iloc[-2]),
             "macd": float(mc.iloc[-1]), "macd_sig": float(sg.iloc[-1]),
             "macd_hist": float(hs.iloc[-1]), "prev_macd_hist": float(hs.iloc[-2]),
-            "rsi": float(rsi.iloc[-1]), "rsi_ema": float(rsi_e.iloc[-1]),
+            "rsi": float(rsi.iloc[-1]),
+            "prev_rsi": float(rsi.iloc[-2]) if len(rsi) >= 2 and np.isfinite(rsi.iloc[-2]) else float(rsi.iloc[-1]),
+            "rsi_ema": float(rsi_e.iloc[-1]),
             "hacim_orani": hx, "prev_hacim_orani": hx, "hacim_tl_m": htl, "prev_hacim_tl_m": htl,
             "rs_fark": rs10, "div_var": False, "div_metin": "", "sqz_son5": False, "ema_sik_son3": False,
             "son5_low": float(d["Low"].iloc[-5:].min()),
@@ -4844,8 +4899,14 @@ def _kisa_orta_vade_yorum_uret(k: dict) -> tuple:
     else:
         kv_parca.append(f"10G RS ({rs4:+.1f}%) ile kısa vadede endeksin gerisinde.")
 
+    rsi4_prev = k.get("_RSI4_PREV")
     rsi4_ema = k.get("_RSI4_EMA")
-    r4_yon = (" ↑" if (isinstance(rsi4_ema, (int, float)) and rsi4 >= rsi4_ema) else (" ↓" if isinstance(rsi4_ema, (int, float)) else ""))
+    if isinstance(rsi4_prev, (int, float)) and np.isfinite(rsi4_prev):
+        r4_yon = " ↑" if rsi4 > rsi4_prev else (" ↓" if rsi4 < rsi4_prev else "")
+    elif isinstance(rsi4_ema, (int, float)) and np.isfinite(rsi4_ema):
+        r4_yon = " ↑" if rsi4 >= rsi4_ema else " ↓"
+    else:
+        r4_yon = ""
     if rsi4 > 70.0:
         kv_parca.append(f"{tf_lbl} RSI {rsi4:.1f}{r4_yon} aşırı alımda, kısa vadeli kâr satışı riski var (hacim {hx:.1f}x).")
     elif rsi4 < 32.0:
@@ -4885,8 +4946,16 @@ def _kisa_orta_vade_yorum_uret(k: dict) -> tuple:
     e200_s = f" ({e200_val:.2f})" if e200_var else ""
     wt3_s = f" ({w_t3_val:.2f})" if (isinstance(w_t3_val, (int, float)) and not isinstance(w_t3_val, bool) and np.isfinite(w_t3_val)) else ""
 
+    w_durum_s = str(k.get("W_DURUM", ""))
     ov_parca = []
-    if w_yesil and w_ust and e200_ok:
+    if w_durum_s == "VERİ AZ":
+        if e200_ok:
+            ov_parca.append(f"Fiyat 1G EMA200{e200_s} üstünde (Haftalık T3 için yeterli veri yok; <15 hafta).")
+        elif e200_var:
+            ov_parca.append(f"Fiyat 1G EMA200{e200_s} altında (Haftalık T3 için yeterli veri yok; <15 hafta).")
+        else:
+            ov_parca.append("Yeni halka arz / kısa geçmiş: Haftalık T3 (<15 hafta) ve 1G EMA200 (<150 gün) henüz oluşmamış.")
+    elif w_yesil and w_ust and e200_ok:
         ov_parca.append(f"Orta-uzun vadede ana trend güçlü: Haftalık Tillson T3{wt3_s} AL'da ve fiyat 1G EMA200{e200_s} üstünde.")
     elif w_yesil and w_ust and not e200_var:
         ov_parca.append(f"Haftalık Tillson T3{wt3_s} AL'da (1G EMA200 henüz oluşmamış; <150 gün veri).")
@@ -5538,7 +5607,7 @@ def build_full_html(
             rr_i10_clr = "#34d399" if float(it["RR"]) >= 2.0 else ("#fbbf24" if float(it["RR"]) >= 1.5 else "#fb7185")
             p52_v = it.get("P52")
             p52_h = ""
-            if isinstance(p52_v, (int, float)):
+            if isinstance(p52_v, (int, float)) and not isinstance(p52_v, bool) and np.isfinite(p52_v):
                 p52_i = int(p52_v)
                 p52_clr = "#34d399" if p52_i <= 40 else ("#fbbf24" if p52_i >= 85 else "#94a3b8")
                 p52_tip = "52H Dipten Kalkış" if p52_i <= 40 else ("52H Zirve Bölgesi (Dikkat)" if p52_i >= 85 else "52H Orta Bant")
@@ -5929,7 +5998,7 @@ def build_full_html(
                 else:
                     r1_lv = (p_it.get("SR") or {}).get("r1") or {}
                     r2_lv = (p_it.get("SR") or {}).get("r2") or {}
-                    r1_s = f"{float(r1_lv['fiyat']):.2f} ₺ (+{float(r1_lv.get('pct', 0)):.1f}%)" if r1_lv.get("fiyat") else "—"
+                    r1_s = f"{float(r1_lv['fiyat']):.2f} ₺ ({float(r1_lv.get('pct', 0)):+.1f}%)" if r1_lv.get("fiyat") else "—"
                     r2_s = f"{float(r2_lv['fiyat']):.2f} ₺" if r2_lv.get("fiyat") else "—"
                     trg_satir = f'<span>🧱 Kırılım Tetik (R1): <b style="color:#fcd34d;">{r1_s}</b></span>'
                     alt_satir = f'<span>🎯 R1 üstü R2: <b>{r2_s}</b> ({float(p_it.get("RR_R2", 0)):.1f}R) · Stop {float(p_it["STOP_FIYAT"]):.2f}</span>'
@@ -6610,6 +6679,9 @@ def build_full_html(
     .rg-lad-row.below {{ border-left: 2px solid rgba(16,185,129,.35); }}
     .rg-lad-row.conf {{ background: rgba(168,85,247,.07); border-color: rgba(168,85,247,.28); }}
     .rg-lad-row.band {{ background: rgba(16,185,129,.07); border-color: rgba(16,185,129,.30); }}
+    @media (max-width: 760px) {{
+      .hs-drop {{ left: auto; right: 0; max-width: calc(100vw - 24px); }}
+    }}
     @media (max-width: 560px) {{
       .rg-lad-row {{ grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; padding: 6px 8px; font-size: 11px; }}
       .rg-lad-bar {{ display: none; }}
@@ -7602,7 +7674,7 @@ def build_full_html(
       var wov = document.getElementById('wl-overlay');
       if (wov) wov.classList.remove('open');
       if (!skipReload && HAS_NEW_DATA && !isUserBusy()) {{
-        setTimeout(function() {{ if (!isUserBusy()) location.reload(); }}, 350);
+        setTimeout(function() {{ if (!isUserBusy()) reloadFresh(); }}, 350);
       }}
     }}
     function renderWatchlistBody() {{
@@ -7725,11 +7797,30 @@ def _gs_renk(r, g, b):
     return {"red": r / 255.0, "green": g / 255.0, "blue": b / 255.0}
 
 
+def _gs_retry(fn, *args, **kwargs):
+    """Google Sheets API 429/5xx ve gecici ag hatalari icin 3 denemeli ustel bekleme sarmalayicisi."""
+    son_hata = None
+    for deneme in range(3):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as e:
+            son_hata = e
+            err_s = str(e)
+            gecici = any(k in err_s for k in ("429", "500", "502", "503", "504", "RESOURCE_EXHAUSTED", "Read timed out", "ConnectionError", "RemoteDisconnected"))
+            if gecici and deneme < 2:
+                time.sleep(2.5 * (deneme + 1))
+                continue
+            raise
+    raise son_hata
+
+
 def _gs_guvenli_guncelle(ws, aralik: str, veriler: list):
-    try:
-        ws.update(values=veriler, range_name=aralik, value_input_option="USER_ENTERED")
-    except TypeError:
-        ws.update(aralik, veriler, value_input_option="USER_ENTERED")
+    def _do():
+        try:
+            return ws.update(values=veriler, range_name=aralik, value_input_option="USER_ENTERED")
+        except TypeError:
+            return ws.update(aralik, veriler, value_input_option="USER_ENTERED")
+    return _gs_retry(_do)
 
 
 def _gs_ayirac_bul(sh) -> str:
@@ -8025,7 +8116,7 @@ def _gs_gun_normalize(tarih_h: str) -> str:
 
 def _gs_sekmeye_yaz(ws, kayitlar: list, sep: str, ustune_yaz: bool = False) -> tuple:
     """Verilen sekmenin 3. satirindan itibaren yeni hisseleri ekler; ayni gun icinde tekillestirir, farkli gunde yeni satir acar."""
-    mevcut = ws.get_all_values()
+    mevcut = _gs_retry(ws.get_all_values)
     mevcut_gun_harita = {}
     mevcut_anahtar = set()
     son_dolu = 2
@@ -8094,7 +8185,7 @@ def _gs_sekmeye_yaz(ws, kayitlar: list, sep: str, ustune_yaz: bool = False) -> t
         _gs_guvenli_guncelle(ws, f"A{son_dolu + 1}:J{bitis}", yeni_satirlar)
 
     if guncelle_c:
-        ws.batch_update(guncelle_c, value_input_option="USER_ENTERED")
+        _gs_retry(ws.batch_update, guncelle_c, value_input_option="USER_ENTERED")
 
     return len(yeni_satirlar), len(guncelle_c)
 
@@ -8151,7 +8242,7 @@ def _gs_ozet_karne_hazirla(sh, sep: str, tr_time: str):
     not_satiri = [["ℹ️ Kayıtlar yalnızca 18:27 resmi gün sonu kapanışında otomatik eklenir. Genel Ort. Fark % hisse sayısına göre ağırlıklı hesaplanır.", "", "", "", "", "", "", ""]]
 
     # Eski 7 satirlik karneden alt satirlarda kalinti kalmasin diye temizle, sonra uzerine yaz
-    ws.batch_clear([f"A{t_row + 2}:H{t_row + 6}"])
+    _gs_retry(ws.batch_clear, [f"A{t_row + 2}:H{t_row + 6}"])
     _gs_guvenli_guncelle(ws, f"A1:H{t_row + 2}", banner + baslik + satirlar + [[""] * 8] + not_satiri)
 
     sid = ws.id
@@ -8195,7 +8286,7 @@ def _gs_ozet_karne_hazirla(sh, sep: str, tr_time: str):
         {"addConditionalFormatRule": {"rule": {"ranges": [{"sheetId": sid, "startRowIndex": 2, "endRowIndex": t_row, "startColumnIndex": 5, "endColumnIndex": 6}], "booleanRule": {"condition": {"type": "NUMBER_LESS", "values": [{"userEnteredValue": "0"}]}, "format": {"backgroundColor": _gs_renk(254, 226, 226), "textFormat": {"foregroundColor": _gs_renk(153, 27, 27), "bold": True}}}}, "index": 1}},
     ]
     istekler += _gs_genislikler(sid, [270, 115, 95, 95, 135, 125, 110, 110])
-    sh.batch_update({"requests": istekler})
+    _gs_retry(sh.batch_update, {"requests": istekler})
 
 
 def _gs_grup_kayitlarini_hazirla(
@@ -8343,12 +8434,12 @@ def google_sheets_aktar(
         if sheet_id_raw:
             m = re.search(r"/d/([a-zA-Z0-9-_]+)", sheet_id_raw)
             sheet_id = m.group(1) if m else sheet_id_raw
-            sh = gc.open_by_key(sheet_id)
+            sh = _gs_retry(gc.open_by_key, sheet_id)
         else:
-            sh = gc.open(GSHEET_TABLO_ADI)
+            sh = _gs_retry(gc.open, GSHEET_TABLO_ADI)
 
         sep = _gs_ayirac_bul(sh)
-        ws_mevcut = {w.title: w for w in sh.worksheets()}
+        ws_mevcut = {w.title: w for w in _gs_retry(sh.worksheets)}
 
         if "EK_4_STRATEJI" in ws_mevcut and "KARMA_TARAMA" not in ws_mevcut:
             try:
@@ -8406,6 +8497,24 @@ def google_sheets_aktar(
         print(f"[GSHEET] Kapanis kaydi tamamlandi ({tr_time}) | {' | '.join(ozet_log)}")
     except Exception as e:
         print(f"[GSHEET] Aktarim hatasi (web paneli etkilenmedi): {e}")
+        try:
+            _tok = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+            _cid_raw = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+            if _tok and _cid_raw:
+                _cid0 = [c.strip() for c in _cid_raw.split(",") if c.strip()][0]
+                _hata_kisa = html.escape(str(e)[:220], quote=True)
+                requests.post(
+                    f"https://api.telegram.org/bot{_tok}/sendMessage",
+                    json={
+                        "chat_id": _cid0,
+                        "text": f"⚠️ <b>[GSHEET HATA]</b> <i>({tr_time})</i>\nGoogle E-Tablolar kapanış kaydı başarısız oldu (web paneli etkilenmedi):\n<code>{_hata_kisa}</code>",
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": True,
+                    },
+                    timeout=12,
+                )
+        except Exception:
+            pass
 
 
 def _tg_html_temizle(txt: str) -> str:
@@ -8586,7 +8695,7 @@ def telegram_bildirim_gonder(
     b_e34 = round(breadth["ema34_ustu"] / breadth["ema34_n"] * 100.0) if breadth.get("ema34_n", 0) > 0 else 0
 
     if kapanis_ozeti_gonder:
-        baslik = "🔔 <b>FATHERPRO İLK10 · KAPANIŞ ÖZETİ</b>"
+        baslik = "🔔 <b>FATHERPRO İLK10 · GÜN ORTASI ÖZETİ</b>" if ozet_etiket.endswith("_14") else "🔔 <b>FATHERPRO İLK10 · KAPANIŞ ÖZETİ</b>"
     elif yeni_kanal_ozet:
         baslik = "📡 <b>FATHERPRO İLK10 · GÜNCEL ÖZET</b>"
     elif level_events and not yeni_i10:

@@ -107,43 +107,54 @@ def _http_get(url: str, timeout: int = 14) -> Optional[requests.Response]:
 
 
 def _ticker_son_ve_degisim(ticker: str) -> Optional[dict]:
-    """Yahoo Finance'ten son fiyat ve onceki gun kapanisina gore % degisimi dondurur."""
-    try:
-        tk = yf.Ticker(ticker)
-        hist = tk.history(period="7d", interval="1d", auto_adjust=False)
-        if hist is None or hist.empty or "Close" not in hist.columns:
-            return None
-        closes = hist["Close"].dropna()
-        if closes.empty:
-            return None
-
-        son = float(closes.iloc[-1])
-        onceki = float(closes.iloc[-2]) if len(closes) >= 2 else son
-
-        # Canli/intraday daha taze fiyat varsa fast_info'dan atomik olarak guncelle (son ve onceki eszamanli olmali)
+    """Yahoo Finance'ten son fiyat ve onceki gun kapanisina gore % degisimi dondurur (gecici hatada 1 tekrar)."""
+    for deneme in range(2):
         try:
-            fi = tk.fast_info
-            lp = fi["lastPrice"]
-            pc = fi["previousClose"]
-            if (
-                lp is not None
-                and pc is not None
-                and np.isfinite(float(lp))
-                and np.isfinite(float(pc))
-                and float(lp) > 0
-                and float(pc) > 0
-            ):
-                son = float(lp)
-                onceki = float(pc)
-        except Exception:
-            pass
+            tk = yf.Ticker(ticker)
+            hist = tk.history(period="7d", interval="1d", auto_adjust=False)
+            if hist is None or hist.empty or "Close" not in hist.columns:
+                if deneme == 0:
+                    time.sleep(1.0)
+                    continue
+                return None
+            closes = hist["Close"].dropna()
+            if closes.empty:
+                if deneme == 0:
+                    time.sleep(1.0)
+                    continue
+                return None
 
-        if not (np.isfinite(son) and son > 0):
+            son = float(closes.iloc[-1])
+            onceki = float(closes.iloc[-2]) if len(closes) >= 2 else son
+
+            # Canli/intraday daha taze fiyat varsa fast_info'dan atomik olarak guncelle (son ve onceki eszamanli olmali)
+            try:
+                fi = tk.fast_info
+                lp = fi["lastPrice"]
+                pc = fi["previousClose"]
+                if (
+                    lp is not None
+                    and pc is not None
+                    and np.isfinite(float(lp))
+                    and np.isfinite(float(pc))
+                    and float(lp) > 0
+                    and float(pc) > 0
+                ):
+                    son = float(lp)
+                    onceki = float(pc)
+            except Exception:
+                pass
+
+            if not (np.isfinite(son) and son > 0):
+                return None
+            pct = ((son / onceki - 1.0) * 100.0) if (np.isfinite(onceki) and onceki > 0) else 0.0
+            return {"fiyat": son, "onceki": onceki, "pct": pct}
+        except Exception:
+            if deneme == 0:
+                time.sleep(1.2)
+                continue
             return None
-        pct = ((son / onceki - 1.0) * 100.0) if (np.isfinite(onceki) and onceki > 0) else 0.0
-        return {"fiyat": son, "onceki": onceki, "pct": pct}
-    except Exception:
-        return None
+    return None
 
 
 def piyasa_verilerini_cek() -> dict:
@@ -415,7 +426,7 @@ def telegram_gonder(metin: str) -> bool:
         cid_ok = True
         for p in parcalar:
             p_ok = False
-            for deneme in range(2):
+            for deneme in range(3):
                 try:
                     resp = requests.post(
                         f"https://api.telegram.org/bot{token}/sendMessage",
@@ -430,14 +441,21 @@ def telegram_gonder(metin: str) -> bool:
                     if resp.status_code == 200:
                         p_ok = True
                         break
-                    if resp.status_code == 429 and deneme == 0:
-                        time.sleep(2.0)
+                    if resp.status_code == 429 and deneme < 2:
+                        try:
+                            bekle = min(15.0, float(resp.json().get("parameters", {}).get("retry_after", 2.5)) + 0.5)
+                        except Exception:
+                            bekle = 2.5
+                        time.sleep(bekle)
+                        continue
+                    if resp.status_code in (500, 502, 503, 504) and deneme < 2:
+                        time.sleep(2.0 * (deneme + 1))
                         continue
                     print(f"[TG] Hata (chat {cid}): {resp.status_code} {resp.text[:160]}")
                     break
                 except Exception as e:
-                    if deneme == 0:
-                        time.sleep(1.5)
+                    if deneme < 2:
+                        time.sleep(1.5 * (deneme + 1))
                         continue
                     print(f"[TG] Baglanti hatasi (chat {cid}): {str(e).replace(token, '***')}")
             if not p_ok:

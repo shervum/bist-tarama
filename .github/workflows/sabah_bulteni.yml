@@ -3,6 +3,12 @@ name: FATHERPRO Sabah Piyasa Bülteni (09:30)
 on:
   # Hafta ici her sabah tam 09:30 TRT'de cron-job.org tarafindan workflow_dispatch ile tetiklenir (30 9 * * 1-5).
   workflow_dispatch:
+    inputs:
+      force_holiday:
+        description: 'Tatil / hafta sonu olsa bile bülteni zorla gönder'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   bulten:
@@ -26,4 +32,5 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FORCE_HOLIDAY: ${{ github.event.inputs.force_holiday || 'false' }}
         run: python sabah_bulteni.py

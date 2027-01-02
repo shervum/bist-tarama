@@ -68,7 +68,7 @@ jobs:
       - name: Site çıktısı kontrolü (tatil erken çıkışı için)
         id: site_check
         run: |
-          if [ -f "_site/index.html" ]; then
+          if [ -f "_site/index.html" ] && [ -f "_site/analiz.json" ]; then
             echo "has_site=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_site=false" >> "$GITHUB_OUTPUT"

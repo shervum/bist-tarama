@@ -65,7 +65,7 @@ jobs:
           FORCE_HOLIDAY: ${{ github.event.inputs.force_holiday || 'false' }}
         run: python tarama.py
 
-      - name: Site çıktısı kontrolü (tatil erken çıkışı için)
+      - name: Site çıktısı kontrolü (tatil erken çıkışı ve state koruması için)
         id: site_check
         run: |
           if [ -f "_site/index.html" ] && [ -f "_site/analiz.json" ]; then
@@ -73,10 +73,15 @@ jobs:
           else
             echo "has_site=false" >> "$GITHUB_OUTPUT"
           fi
+          if [ -f "state.json" ]; then
+            echo "has_state=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_state=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: İlk tespit hafızasını önbelleğe kaydet
         uses: actions/cache/save@v4
-        if: success() && steps.site_check.outputs.has_site == 'true'
+        if: success() && steps.site_check.outputs.has_state == 'true'
         with:
           path: state.json
           key: fatherpro-state-${{ github.run_id }}
@@ -112,6 +117,7 @@ jobs:
   yayinla:
     needs: tara
     if: needs.tara.outputs.has_site == 'true'
+    timeout-minutes: 10
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
